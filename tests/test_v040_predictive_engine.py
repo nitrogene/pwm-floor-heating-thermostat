@@ -742,3 +742,190 @@ def test_dead_time_calibration_requires_relaxed_slab_rest(base_config):
         assert thermostat._dead_time_samples_count == 1
 
     asyncio.run(_test())
+
+
+def _populate_energy_balance(thermostat, t0, e_kwh=40.82, tin=18.8, tout=4.7):
+    """Populate a full 24h rolling energy-balance window (24 hourly snapshots)."""
+    thermostat._energy_balance_history = [
+        (t0 - timedelta(hours=24 - i), (e_kwh * i) / 24.0, tin, tout)
+        for i in range(24)
+    ]
+    thermostat._cumulative_injected_kwh = e_kwh
+
+
+def test_mode_a_solar_credit_corrects_underestimated_heat_loss(base_config):
+    """[v0.4.4] Solar gains accumulated during the window are added to injected energy."""
+
+    async def _test():
+        t0 = datetime(2026, 11, 27, 8, 0, 0, tzinfo=UTC)
+        hass = _mock_hass_states(
+            {
+                "weather.meteo_france": ("cloudy", {}),
+                "binary_sensor.heures_creuses_nuit": ("off", {}),
+            }
+        )
+        forecasts = [
+            {"datetime": (t0 + timedelta(hours=i)).isoformat(), "temperature": 4.7}
+            for i in range(24)
+        ]
+        hass.services.async_call = AsyncMock(
+            return_value={"weather.meteo_france": {"forecast": forecasts}}
+        )
+
+        cfg = dict(base_config)
+        cfg["heat_loss_wk"] = 13.1
+        cfg["power_watts"] = 6500.0
+        cfg["auto_calibrate_heat_loss"] = False
+
+        thermostat = PwmFloorHeatingThermostat(hass, cfg)
+        thermostat._hvac_mode = HVACMode.HEAT
+        thermostat._target_temp = 19.0
+        thermostat._cur_temp = 18.8
+        thermostat._outdoor_temp = 4.7
+
+        _populate_energy_balance(thermostat, t0)
+        # 10 kWh of solar gain accumulated across the window (cumulative 0 -> 10)
+        thermostat._solar_credit_history = [
+            (t0 - timedelta(hours=24 - i), 10.0 * i / 24.0) for i in range(24)
+        ]
+        thermostat._cumulative_solar_credit_kwh = 10.0
+
+        with patch("homeassistant.util.dt.utcnow", return_value=t0):
+            await thermostat._async_control_heating(now=t0)
+
+        # Without solar correction H would be ~120.6 W/K; with +10 kWh it is ~150.3 W/K
+        assert thermostat._heat_loss_measured_wk is not None
+        assert 145.0 <= thermostat._heat_loss_measured_wk <= 156.0
+        assert thermostat._heat_loss_samples_count == 1
+
+    asyncio.run(_test())
+
+
+def test_mode_a_rejects_window_contaminated_sampling_window(base_config):
+    """[v0.4.4] Sampling is skipped when a ventilation event occurred during the window."""
+
+    async def _test():
+        t0 = datetime(2026, 11, 27, 8, 0, 0, tzinfo=UTC)
+        hass = _mock_hass_states(
+            {
+                "weather.meteo_france": ("cloudy", {}),
+                "binary_sensor.heures_creuses_nuit": ("off", {}),
+            }
+        )
+        forecasts = [
+            {"datetime": (t0 + timedelta(hours=i)).isoformat(), "temperature": 4.7}
+            for i in range(24)
+        ]
+        hass.services.async_call = AsyncMock(
+            return_value={"weather.meteo_france": {"forecast": forecasts}}
+        )
+
+        cfg = dict(base_config)
+        cfg["heat_loss_wk"] = 13.1
+        cfg["power_watts"] = 6500.0
+        cfg["auto_calibrate_heat_loss"] = False
+
+        thermostat = PwmFloorHeatingThermostat(hass, cfg)
+        thermostat._hvac_mode = HVACMode.HEAT
+        thermostat._target_temp = 19.0
+        thermostat._cur_temp = 18.8
+        thermostat._outdoor_temp = 4.7
+
+        _populate_energy_balance(thermostat, t0)
+        thermostat._last_window_open_ts = t0 - timedelta(hours=10)
+
+        with patch("homeassistant.util.dt.utcnow", return_value=t0):
+            await thermostat._async_control_heating(now=t0)
+
+        assert thermostat._heat_loss_measured_wk is None
+        assert thermostat._heat_loss_samples_count == 0
+
+    asyncio.run(_test())
+
+
+def test_transit_boost_fades_smoothly_with_derivative(base_config):
+    """[v0.4.4] Transit boost fades linearly instead of dropping discontinuously."""
+
+    t0 = datetime(2026, 11, 27, 8, 0, 0, tzinfo=UTC)
+    hass = _mock_hass_states({})
+    thermostat = PwmFloorHeatingThermostat(hass, base_config)
+    thermostat._cur_temp = 18.8
+    thermostat._filtered_temp = 18.8
+    thermostat._outdoor_temp = 10.0
+    thermostat._effective_heat_loss = 10.0  # Keep e_loss_theta negligible vs 2 kWh
+    thermostat._slab_energy_in_transit_kwh = 2.0
+
+    def boost_for(deriv: float, minutes: int) -> float:
+        thermostat._temp_derivative = deriv
+        thermostat._derivative_smooth = deriv
+        thermostat._observer_last_update = t0 + timedelta(minutes=minutes - 1)
+        thermostat._update_trajectory_projection(t0 + timedelta(minutes=minutes))
+        return (
+            thermostat._temp_projected
+            - thermostat._filtered_temp
+            - thermostat._effective_dead_time * thermostat._derivative_smooth
+        )
+
+    b_full = boost_for(-0.04, 1)     # Full boost
+    b_edge = boost_for(0.05, 3)      # Fade start: still full boost (continuity)
+    b_mid = boost_for(0.10, 5)       # Half fade
+    b_off = boost_for(0.20, 7)       # Beyond fade end: zero boost
+
+    assert b_full > 0.0
+    assert abs(b_edge - b_full) < 0.05  # No discontinuity at the old hard threshold
+    assert 0.2 * b_full <= b_mid <= 0.8 * b_full
+    assert abs(b_off) < 1e-9
+
+
+def test_auto_diffusion_pause_after_peak_cycle_cap(base_config):
+    """[v0.4.4] Automatic diffusion pause (0.5 * effective_dead_time) holds Peak restart until elapsed or comfort emergency."""
+
+    async def _test():
+        from custom_components.pwm_floor_heating_thermostat.const import DECISION_PEAK_CYCLE_CAP
+
+        t0 = datetime(2026, 11, 29, 8, 0, 0, tzinfo=UTC)
+        t_next_hc = datetime(2026, 11, 29, 21, 6, 0, tzinfo=UTC)
+        hass = _mock_hass_states(
+            {
+                "weather.meteo_france": ("cloudy", {}),
+                "binary_sensor.heures_creuses_nuit": ("off", {"next_start": t_next_hc.isoformat()}),
+            }
+        )
+        forecasts = [
+            {"datetime": (t0 + timedelta(hours=i)).isoformat(), "temperature": 2.0}
+            for i in range(24)
+        ]
+        hass.services.async_call = AsyncMock(
+            return_value={"weather.meteo_france": {"forecast": forecasts}}
+        )
+
+        thermostat = PwmFloorHeatingThermostat(hass, base_config)
+        thermostat._hvac_mode = HVACMode.HEAT
+        thermostat._target_temp = 19.0
+        thermostat._cur_temp = 18.6
+        thermostat._temp_projected = 18.4
+        thermostat._outdoor_temp = 2.0
+        thermostat._dead_time = 2.0
+        thermostat._effective_dead_time = 2.0  # 0.5 * 2.0h = 60 min diffusion pause
+        thermostat._fsm_state = FSM_IDLE
+        thermostat._last_stop_decision_key = DECISION_PEAK_CYCLE_CAP
+
+        # 1. 30 min after peak_cycle_cap (< 60 min): diffusion pause holds off restart
+        thermostat._last_stop_time = t0 - timedelta(minutes=30)
+        with patch("homeassistant.util.dt.utcnow", return_value=t0):
+            await thermostat._async_control_heating(now=t0)
+        assert thermostat._decision_key == DECISION_PEAK_CYCLE_CAP
+        assert thermostat._fsm_state == FSM_IDLE
+
+        # 2. Comfort emergency (18.0°C -> error 1.0 >= 0.8°C) bypasses diffusion pause immediately
+        thermostat._temp_history = []
+        thermostat._cur_temp = 18.0
+        thermostat._filtered_temp = 18.0
+        thermostat._temp_projected = 17.8
+        t1 = t0 + timedelta(minutes=1)
+        with patch("homeassistant.util.dt.utcnow", return_value=t1):
+            await thermostat._async_control_heating(now=t1)
+        assert thermostat._decision_key == DECISION_ANTICIPATED_DROP
+        assert thermostat._fsm_state == FSM_RUNNING_MIN_LOCK
+
+    asyncio.run(_test())

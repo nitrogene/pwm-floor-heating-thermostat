@@ -5,6 +5,16 @@ All items are strictly ordered from **most critical to least critical**.
 
 ---
 
+## v0.4.4 — Solar-Corrected Mode A, Window Contamination Guard, Smooth Transit Fade & Auto Diffusion Pause
+
+- [x] **[CORE - M-09] Review & Field Fixes for v0.4.3 Regulation (`climate.py`, `const.py`, `tests/`) :**
+  - Add accumulated solar credit to the 24h energy balance (fixes `H` underestimation on sunny days).
+  - Reject Mode A sampling windows contaminated by a ventilation event (with `_last_window_open_ts` persisted in `Store`).
+  - Lower Mode A sample EMA weight to `0.05` (`HEAT_LOSS_SAMPLE_EMA_WEIGHT`).
+  - Fade the `E_transit` projection boost linearly over `dT/dt ∈ [0.05, 0.15] °C/h` (no discontinuity).
+  - Use `2 * effective_dead_time` for the relaxed-slab rest guard and move `500.0` to `MAX_HEAT_LOSS_WK`.
+  - Add automatic post-`peak_cycle_cap` slab diffusion pause (`0.5 * effective_dead_time`, clamped `[min_off, 60 min]`, bypassed on comfort/freeze emergency or off-peak).
+
 ## v0.4.3 — Non-Circular Heat-Loss Calibration, Unified `C_eff`, `E_transit` Projection & Dead-Time Rest Guard
 
 - [x] **[CORE - M-08] Non-Circular 24h Rolling Energy-Balance Calibration for `H` (`climate.py`, `Store`, `tests/`) :**

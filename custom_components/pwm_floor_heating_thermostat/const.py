@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-INTEGRATION_VERSION = "0.4.3"
+INTEGRATION_VERSION = "0.4.4"
 
 
 def get_integration_version() -> str:
@@ -43,6 +43,8 @@ DEFAULT_AUTO_CALIBRATE_HEAT_LOSS = False
 CONF_HEAT_LOSS_CONFIDENCE_SAMPLES = "heat_loss_confidence_samples"  # Min samples count for unconstrained direct application
 DEFAULT_HEAT_LOSS_CONFIDENCE_SAMPLES = 10  # Samples count above which measured heat loss is applied unconstrained
 MIN_HEAT_LOSS_WK = 0.5  # Physical lower bound for heat loss coefficient (W/K)
+MAX_HEAT_LOSS_WK = 500.0  # Physical upper bound for heat loss coefficient (W/K)
+HEAT_LOSS_SAMPLE_EMA_WEIGHT = 0.05  # EMA weight for Mode A samples (highly autocorrelated rolling windows)
 MIN_HEAT_LOSS_RATIO = 0.50  # Minimum ratio (50% of configured baseline H) allowed for auto-calibration
 CONF_AUTO_CALIBRATE_DEAD_TIME = "auto_calibrate_dead_time"  # Soft self-adaptation of dead time theta
 DEFAULT_AUTO_CALIBRATE_DEAD_TIME = False
@@ -141,6 +143,12 @@ COMFORT_SAFETY_DEFICIT_OVERRIDE = 0.8           # Room deficit below target that
 WINDOW_DERIVATIVE_THRESHOLD = -1.5              # Negative hourly derivative threshold for rapid ventilation (°C/h)
 POST_AIRING_RECOVERY_MINUTES = DEFAULT_POST_AIRING_RECOVERY_MINUTES  # Backward-compatible alias
 POST_AIRING_MAX_DERIVATIVE = 0.05               # Max allowed positive derivative during post-airing recovery (°C/h)
+
+# Slab energy-in-transit projection boost (v0.4.4)
+TRANSIT_BOOST_MAX_C = 0.5              # Max +0.5°C added to temp_projected_ahead from E_transit
+TRANSIT_BOOST_FADE_START_DERIV = 0.05  # Full boost below this dT/dt (°C/h)
+TRANSIT_BOOST_FADE_END_DERIV = 0.15    # Boost fades linearly to 0 at this dT/dt (°C/h)
+PEAK_DIFFUSION_PAUSE_MAX_MINUTES = 60  # Max automatic diffusion pause after peak_cycle_cap (min)
 ATTR_COUNTERS_DATE = "counters_date"
 ATTR_AMBIENT_TRIM_RATIO = "ambient_trim_ratio"
 ATTR_SOLAR_CREDIT_KWH = "solar_credit_kwh"

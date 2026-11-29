@@ -194,15 +194,21 @@ from .const import (
     FSM_RUNNING_MIN_LOCK,
     FSM_RUNNING_NORMAL,
     FSM_WAITING_MIN_OFF,
+    HEAT_LOSS_SAMPLE_EMA_WEIGHT,
     INTEGRATION_VERSION,
+    MAX_HEAT_LOSS_WK,
     MAX_RULE_B_THRESHOLD,
     MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K,
     MIN_HEAT_LOSS_RATIO,
     MIN_HEAT_LOSS_WK,
     MULTI_ZONE_STARTUP_COOLDOWN_SECONDS,
+    PEAK_DIFFUSION_PAUSE_MAX_MINUTES,
     POST_AIRING_MAX_DERIVATIVE,
     SOLAR_MAX_CREDIT_RATIO,
     SOLAR_MORNING_CUTOFF_HOUR,
+    TRANSIT_BOOST_FADE_END_DERIV,
+    TRANSIT_BOOST_FADE_START_DERIV,
+    TRANSIT_BOOST_MAX_C,
     WEATHER_FORECAST_CACHE_TTL_SECONDS,
     WIND_AMPLIFICATION_GAIN,
     WIND_MAX_AMPLIFICATION,
@@ -481,6 +487,9 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._heat_loss_samples_count: int = 0
         self._cumulative_injected_kwh: float = 0.0
         self._energy_balance_history: list[tuple[datetime, float, float, float]] = []
+        self._cumulative_solar_credit_kwh: float = 0.0
+        self._solar_credit_history: list[tuple[datetime, float]] = []
+        self._last_window_open_ts: datetime | None = None
 
         # Mode B soft self-adaptation of heat loss H
         self._auto_calibrate_heat_loss = bool(
@@ -512,6 +521,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._dead_time_samples_count: int = 0
         self._heating_start_derivative: float | None = None
         self._last_stop_time: datetime | None = None
+        self._last_stop_decision_key: str | None = None
         self._cycle_started_from_rest: bool = False
 
         # Temperature presets
@@ -632,9 +642,17 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 [t.isoformat(), round(e, 4), round(ti, 2), round(to, 2)]
                 for t, e, ti, to in self._energy_balance_history[-28:]
             ],
+            "cumulative_solar_credit_kwh": round(self._cumulative_solar_credit_kwh, 4),
+            "solar_credit_history": [
+                [t.isoformat(), round(v, 4)] for t, v in self._solar_credit_history[-28:]
+            ],
+            "last_window_open_ts": (
+                self._last_window_open_ts.isoformat() if self._last_window_open_ts else None
+            ),
             "dead_time_samples_count": self._dead_time_samples_count,
             "dead_time_measured_hours": self._dead_time_measured_hours,
             "last_stop_time": self._last_stop_time.isoformat() if self._last_stop_time else None,
+            "last_stop_decision_key": self._last_stop_decision_key,
             "cycle_started_from_rest": self._cycle_started_from_rest,
             # v0.4.0 zero-impact restart persistence
             "slab_energy_pulses": [[t.isoformat(), round(kwh, 5)] for t, kwh in self._slab_energy_pulses],
@@ -806,10 +824,32 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                         except (ValueError, TypeError):
                             pass
             self._energy_balance_history = restored_eb[-28:]
+        if data.get("cumulative_solar_credit_kwh") is not None:
+            try:
+                self._cumulative_solar_credit_kwh = max(0.0, float(data["cumulative_solar_credit_kwh"]))
+            except (ValueError, TypeError):
+                pass
+        if isinstance(data.get("solar_credit_history"), list):
+            restored_sc: list[tuple[datetime, float]] = []
+            for item in data["solar_credit_history"]:
+                if isinstance(item, list) and len(item) == 2:
+                    ts = dt_util.parse_datetime(str(item[0]))
+                    if ts is not None:
+                        try:
+                            restored_sc.append((ts, float(item[1])))
+                        except (ValueError, TypeError):
+                            pass
+            self._solar_credit_history = restored_sc[-28:]
+        if data.get("last_window_open_ts"):
+            parsed_w_ts = dt_util.parse_datetime(str(data["last_window_open_ts"]))
+            if parsed_w_ts is not None:
+                self._last_window_open_ts = parsed_w_ts
         if data.get("last_stop_time"):
             parsed_stop = dt_util.parse_datetime(str(data["last_stop_time"]))
             if parsed_stop is not None:
                 self._last_stop_time = parsed_stop
+        stored_stop_key = data.get("last_stop_decision_key")
+        self._last_stop_decision_key = stored_stop_key if isinstance(stored_stop_key, str) else None
         if "cycle_started_from_rest" in data:
             self._cycle_started_from_rest = bool(data["cycle_started_from_rest"])
 
@@ -1423,6 +1463,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         if new_state is not None:
             self._window_open = new_state.state == "on"
             self._window_open_time = dt_util.utcnow() if self._window_open else None
+            if self._window_open:
+                self._last_window_open_ts = self._window_open_time
             _LOGGER.info(
                 "Physical window sensor %s : %s",
                 self._window_sensor,
@@ -1682,6 +1724,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                     ):
                         self._window_open = True
                         self._window_open_time = now_utc
+                        self._last_window_open_ts = now_utc
                         _LOGGER.warning(
                             "Rapid thermal drop detected (drop %.2f°C in <= 15 min, slope %.2f°C/h). Suspending heating.",
                             drop,
@@ -1813,7 +1856,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             not self._window_open
             and not in_recovery
             and self._slab_energy_in_transit_kwh > 0.0
-            and effective_deriv <= 0.05
+            and effective_deriv <= TRANSIT_BOOST_FADE_END_DERIV
         ):
             c_eff = self._effective_thermal_capacity_kwh_k()
             e_loss_theta = 0.0
@@ -1825,7 +1868,20 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                     * self._effective_dead_time
                 ) / 1000.0
             net_transit_kwh = max(0.0, self._slab_energy_in_transit_kwh - e_loss_theta)
-            transit_boost = min(0.5, net_transit_kwh / c_eff) if c_eff > 0.0 else 0.0
+            # Smooth fade-out as dT/dt accelerates: prevents a discontinuous drop of
+            # temp_projected_ahead when the derivative crosses the activation threshold,
+            # which would otherwise pollute model_error_rms and the demand curve.
+            fade = min(
+                1.0,
+                max(
+                    0.0,
+                    (TRANSIT_BOOST_FADE_END_DERIV - effective_deriv)
+                    / (TRANSIT_BOOST_FADE_END_DERIV - TRANSIT_BOOST_FADE_START_DERIV),
+                ),
+            )
+            transit_boost = (
+                fade * min(TRANSIT_BOOST_MAX_C, net_transit_kwh / c_eff) if c_eff > 0.0 else 0.0
+            )
         self._temp_projected = (
             self._filtered_temp + (self._effective_dead_time * effective_deriv) + transit_boost
         )
@@ -2274,6 +2330,37 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                     f"Staggered startup delay ({stagger_remaining_sec}s remaining, anti inrush peak protection)"
                 )
 
+        # Automatic post-peak-cap slab thermal diffusion pause (derived from 0.5 * effective_dead_time,
+        # bounded to [min_off_duration, 60 min], bypassed on comfort/freeze emergency or off-peak entry).
+        if (
+            should_heat
+            and not off_peak_active
+            and self._fsm_state == FSM_IDLE
+            and self._last_stop_decision_key == DECISION_PEAK_CYCLE_CAP
+            and self._last_stop_time is not None
+        ):
+            is_freeze_emergency = self._floor_temp is not None and self._floor_temp <= self._min_floor_temp
+            is_comfort_emergency = (
+                self._cur_temp is not None
+                and (self._target_temp - self._cur_temp) >= self._comfort_safety_deficit
+            )
+            if not is_freeze_emergency and not is_comfort_emergency:
+                diffusion_pause_sec = max(
+                    self._min_off_duration.total_seconds(),
+                    min(
+                        PEAK_DIFFUSION_PAUSE_MAX_MINUTES * 60.0,
+                        0.5 * self._effective_dead_time * 3600.0,
+                    ),
+                )
+                elapsed_since_stop = (now_utc - self._last_stop_time).total_seconds()
+                if elapsed_since_stop < diffusion_pause_sec:
+                    should_heat = False
+                    remaining_min = int((diffusion_pause_sec - elapsed_since_stop + 59) // 60)
+                    self._decision_key = DECISION_PEAK_CYCLE_CAP
+                    self._decision_reason = (
+                        f"Slab thermal diffusion pause after peak cycle cap ({remaining_min} min remaining)"
+                    )
+
         # Rule G: Peak-hour top-up run duration cap (Adaptive PWM period modulation)
         # In peak hours, avoid deep continuous gavage at expensive grid tariffs. Once top-up reaches
         # peak_max_run_duration (default 45 min, >= 30 min Danfoss min runtime), stop to let heat pulse diffuse.
@@ -2374,6 +2461,9 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self._energy_balance_history = [
                 entry for entry in self._energy_balance_history if entry[0] >= eb_cutoff
             ]
+            self._solar_credit_history = [
+                entry for entry in self._solar_credit_history if entry[0] >= eb_cutoff
+            ]
             if (
                 not self._energy_balance_history
                 or (now_utc - self._energy_balance_history[-1][0]).total_seconds() >= 3600.0
@@ -2386,6 +2476,12 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                         float(self._outdoor_temp),
                     )
                 )
+                # Solar gains heat the room without going through the heater meter:
+                # accumulate an hourly-scaled estimate so the energy balance does not
+                # systematically underestimate H on sunny days.
+                hourly_solar_credit = self._solar_credit_kwh / 24.0
+                self._cumulative_solar_credit_kwh += hourly_solar_credit
+                self._solar_credit_history.append((now_utc, round(self._cumulative_solar_credit_kwh, 4)))
 
             sample_throttled = (
                 self._last_heat_loss_sample_ts is not None
@@ -2395,23 +2491,38 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 oldest_ts, oldest_kwh, oldest_tin, _ = self._energy_balance_history[0]
                 newest_ts, newest_kwh, newest_tin, _ = self._energy_balance_history[-1]
                 dt_span_h = (newest_ts - oldest_ts).total_seconds() / 3600.0
-                if dt_span_h >= 20.0:
+                # Reject windows contaminated by a ventilation event (extra heat loss
+                # unrelated to the building envelope would inflate H).
+                window_contaminated = (
+                    self._window_open
+                    or (self._last_window_open_ts is not None and self._last_window_open_ts >= oldest_ts)
+                )
+                if dt_span_h >= 20.0 and not window_contaminated:
                     e_injected_kwh = max(0.0, newest_kwh - oldest_kwh)
+                    solar_matched = [
+                        v for t, v in self._solar_credit_history if oldest_ts <= t <= newest_ts
+                    ]
+                    e_solar_kwh = (
+                        (solar_matched[-1] - solar_matched[0]) if len(solar_matched) >= 2 else 0.0
+                    )
+                    e_total_kwh = e_injected_kwh + max(0.0, e_solar_kwh)
                     avg_delta_t = sum(
                         ti - to for _, _, ti, to in self._energy_balance_history
                     ) / len(self._energy_balance_history)
-                    if e_injected_kwh > 0.0 and avg_delta_t >= 5.0:
+                    if e_total_kwh > 0.0 and avg_delta_t >= 5.0:
                         c_eff_kwh_k = self._effective_thermal_capacity_kwh_k()
                         delta_t_room = newest_tin - oldest_tin
-                        net_loss_kwh = e_injected_kwh - (c_eff_kwh_k * delta_t_room)
+                        net_loss_kwh = e_total_kwh - (c_eff_kwh_k * delta_t_room)
                         if net_loss_kwh > 0.0:
                             sample_ua = (net_loss_kwh * 1000.0) / (dt_span_h * avg_delta_t)
-                            if MIN_HEAT_LOSS_WK <= sample_ua <= 500.0:
+                            if MIN_HEAT_LOSS_WK <= sample_ua <= MAX_HEAT_LOSS_WK:
                                 if self._heat_loss_measured_wk is None:
                                     self._heat_loss_measured_wk = round(sample_ua, 1)
                                 else:
                                     self._heat_loss_measured_wk = round(
-                                        0.85 * self._heat_loss_measured_wk + 0.15 * sample_ua, 1
+                                        (1.0 - HEAT_LOSS_SAMPLE_EMA_WEIGHT) * self._heat_loss_measured_wk
+                                        + HEAT_LOSS_SAMPLE_EMA_WEIGHT * sample_ua,
+                                        1,
                                     )
                                 self._heat_loss_samples_count += 1
                                 self._last_heat_loss_sample_ts = now_utc
@@ -2746,7 +2857,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                     _LOGGER.error("Failed to turn on heater entity %s: %s", self._heater_entity, err)
                     return
 
-        required_rest_sec = 2.0 * self._dead_time * 3600.0
+        required_rest_sec = 2.0 * self._effective_dead_time * 3600.0
         self._cycle_started_from_rest = (
             self._last_stop_time is None
             or (now - self._last_stop_time).total_seconds() >= required_rest_sec
@@ -2856,6 +2967,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._fsm_state = FSM_WAITING_MIN_OFF
         self._last_state_change = now
         self._last_stop_time = now
+        self._last_stop_decision_key = self._decision_key
         self._cycle_started_from_rest = False
         self._cycle_start_decision_key = None
         self._hvac_action = HVACAction.IDLE

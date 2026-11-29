@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.4.4] - 2026-11-29
+
+### Added
+- **Automatic Post-Peak-Cap Slab Diffusion Pause**: After a `peak_cycle_cap` stop in Peak hours, automatically enforces a slab thermal diffusion pause of `0.5 * effective_dead_time` (clamped between `min_off_cycle_duration` and `60 min`, no extra UI setting) before allowing a new Peak top-up, preventing back-to-back blind cycles before the heat wave reaches the room sensor (bypassed on comfort/freeze emergency or off-peak entry).
+
+### Fixed
+- **Solar-Corrected Energy Balance (Mode A)**: Solar gains accumulated during the rolling 24h window (`solar_credit_kwh / 24h` per hourly snapshot, persisted) are now added to injected energy, removing systematic `H` underestimation on sunny days.
+- **Window-Contaminated Sampling Rejection (Mode A)**: A rolling window is rejected for heat-loss sampling if a window is currently open or a ventilation event occurred during the window (`_last_window_open_ts`, persisted in `Store`), so airing-related extra losses no longer inflate `H`.
+- **Conservative Sample EMA**: Mode A EMA weight lowered from `0.15` to `0.05` (`HEAT_LOSS_SAMPLE_EMA_WEIGHT`) since successive rolling windows share ~90% of their data.
+- **Smooth Transit-Boost Fade**: The `E_transit` projection boost now fades linearly between `dT/dt = 0.05` and `0.15 °C/h` (`TRANSIT_BOOST_FADE_START/END_DERIV`, cap `TRANSIT_BOOST_MAX_C = 0.5°C`) instead of dropping discontinuously and polluting `model_error_rms`.
+- **Consistent Dead-Time Rest Guard**: `_async_start_heating_safe` now uses `2 * effective_dead_time` (instead of configured `dead_time`) for the relaxed-slab rest check, matching the projection engine.
+- **`MAX_HEAT_LOSS_WK` Constant**: Moved hardcoded `500.0` upper bound for Mode A samples to `const.py`.
+
+---
+
 ## [0.4.3] - 2026-11-27
 
 ### Fixed
