@@ -88,6 +88,9 @@
       "temp_projected_ahead": {
         "name": "Projected temperature"
       },
+      "temp_predicted_for_now": {
+        "name": "Predicted temperature for now"
+      },
       "temp_derivative_hourly": {
         "name": "Hourly temperature derivative"
       },
@@ -157,6 +160,9 @@
           },
           "temp_projected_ahead": {
             "name": "Projected Temperature"
+          },
+          "temp_predicted_for_now": {
+            "name": "Predicted Temperature (for now)"
           },
           "temp_derivative_hourly": {
             "name": "Hourly Temperature Slope"

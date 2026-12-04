@@ -57,6 +57,7 @@ async def async_get_config_entry_diagnostics(
                 else getattr(thermostat, "_temp_derivative", None)
             ),
             "temp_projected_ahead": getattr(thermostat, "_temp_projected", None),
+            "temp_predicted_for_now": getattr(thermostat, "_temp_predicted_for_now", None),
             "dead_time_hours": getattr(thermostat, "_dead_time", None),
             "effective_dead_time_hours": getattr(thermostat, "_effective_dead_time", None),
             "dead_time_measured_hours": getattr(thermostat, "_dead_time_measured_hours", None),

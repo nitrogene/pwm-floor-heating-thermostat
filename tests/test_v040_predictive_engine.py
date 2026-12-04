@@ -954,3 +954,27 @@ def test_physical_window_sensor_marks_last_window_open_ts(base_config):
     assert thermostat._window_open is True
     assert thermostat._last_window_open_ts == t0
 
+
+def test_temp_predicted_for_now_exposes_lagged_projection(base_config):
+    """[v0.5.2] _temp_predicted_for_now exposes T_projected(t - theta) matching model_error."""
+    t0 = datetime(2026, 12, 4, 10, 0, 0, tzinfo=UTC)
+    hass = _mock_hass_states({})
+    cfg = dict(base_config)
+    cfg["dead_time_hours"] = 2.0
+    thermostat = PwmFloorHeatingThermostat(hass, cfg)
+    thermostat._effective_dead_time = 2.0
+    thermostat._cur_temp = 20.0
+    thermostat._filtered_temp = 20.0
+    thermostat._outdoor_temp = 10.0
+    thermostat._effective_heat_loss = 100.0
+    thermostat._observer_last_update = t0
+    thermostat._projection_history = [
+        (t0 - timedelta(hours=3), 19.2),
+        (t0 - timedelta(hours=1), 19.6),
+    ]
+
+    thermostat._update_trajectory_projection(t0 + timedelta(minutes=1))
+    assert thermostat._temp_predicted_for_now is not None
+    assert abs(thermostat._temp_predicted_for_now - 19.4) <= 0.02
+    assert abs(thermostat._model_error - (20.0 - thermostat._temp_predicted_for_now)) <= 0.02
+

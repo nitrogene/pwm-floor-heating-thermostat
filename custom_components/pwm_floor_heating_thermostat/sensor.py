@@ -64,6 +64,17 @@ SENSOR_TYPES: tuple[PwmSensorEntityDescription, ...] = (
         else None,
     ),
     PwmSensorEntityDescription(
+        key="temp_predicted_for_now",
+        translation_key="temp_predicted_for_now",
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda t: round(t._temp_predicted_for_now, 2)
+        if hasattr(t, "_temp_predicted_for_now") and t._temp_predicted_for_now is not None
+        else None,
+    ),
+    PwmSensorEntityDescription(
         key="temp_derivative_hourly",
         translation_key="temp_derivative_hourly",
         native_unit_of_measurement=f"{UnitOfTemperature.CELSIUS}/h",

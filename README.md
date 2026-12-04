@@ -73,6 +73,7 @@ All time-stamped model state is persisted in Home Assistant's `Store` (`.storage
 | Sensor Key | Unit / Type | Description |
 | :--- | :--- | :--- |
 | `temp_projected_ahead` | °C | Projected room temperature at $t + \theta_{\text{eff}}$ via heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$ |
+| `temp_predicted_for_now` | °C | Lagged prediction $T_{\text{projected}}(t - \theta_{\text{eff}})$ for direct superposition with actual temperature |
 | `temp_derivative_hourly` | °C/h | Smoothed Kalata hourly temperature slope |
 | `model_error` / `model_error_rms` | °C | Live prediction error and 24h passive-cooling RMS |
 | `forecast_energy_need_24h_kwh` | kWh | Rolling 24h integral of the demand curve $P_{\text{need}}(t)$ |

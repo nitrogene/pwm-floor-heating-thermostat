@@ -54,9 +54,9 @@ def test_sensor_setup_entry(mock_thermostat, mock_entry):
 
         await async_setup_entry(hass, mock_entry, mock_add_entities)
 
-        # 14 diagnostic sensors expected
+        # 15 diagnostic sensors expected
         assert len(added_entities) == len(SENSOR_TYPES)
-        assert len(added_entities) == 14
+        assert len(added_entities) == 15
 
         # Validate instantiated sensor properties
         sensor_map = {s.entity_description.key: s for s in added_entities}

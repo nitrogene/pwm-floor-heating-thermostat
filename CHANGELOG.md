@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.5.2] - 2026-12-04
+
+### Added
+- **Lagged Prediction Sensor (`temp_predicted_for_now`)**: Exposed the already-computed `T_projected(t - effective_dead_time)` value as a diagnostic temperature sensor and climate attribute, allowing direct superposition with real room temperature in native Home Assistant `history-graph` cards without custom frontend dependencies.
+
+---
+
 ## [0.5.1] - 2026-12-04
 
 ### Added

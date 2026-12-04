@@ -532,6 +532,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._temp_derivative: float = 0.0
         self._derivative_smooth: float = 0.0
         self._temp_projected: float | None = None
+        self._temp_predicted_for_now: float | None = None
         self._slab_power_w: float = 0.0
         self._heat_loss_power_w: float | None = None
         self._residual_power_w: float | None = None
@@ -1137,6 +1138,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             "temp_projected_ahead": (
                 round(self._temp_projected, 2) if self._temp_projected is not None else None
             ),
+            "temp_predicted_for_now": self._temp_predicted_for_now,
             "model_error": self._model_error,
             ATTR_MODEL_ERROR_RMS: self._model_error_rms,
             ATTR_RULE_B_THRESHOLD: self._current_rule_b_threshold,
@@ -1836,6 +1838,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 break
 
         if past_proj is not None:
+            self._temp_predicted_for_now = round(past_proj, 2)
             self._model_error = round(self._cur_temp - past_proj, 2)
             # Only accumulate RMS history during passive cooling / resting regimes to avoid
             # inflating Rule B threshold during active heating or solar gain ramps (F-08)
