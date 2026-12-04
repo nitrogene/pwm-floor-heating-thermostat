@@ -20,9 +20,6 @@
           "power_watts": "Puissance thermique utile (W)",
           "slab_tau_hours": "Constante de temps d'inertie de la dalle (heures)",
           "dead_time_hours": "Temps mort de traversée de dalle (heures)",
-          "floor_temp_sensor": "Sonde de boucle d'eau / dalle (hydraulique)",
-          "solar_sensor": "Capteur de rayonnement solaire / luminosité",
-          "wind_sensor": "Capteur de vitesse du vent / anémomètre",
           "auto_calibrate_heat_loss": "Auto-adaptation douce du coefficient H (Mode B)",
           "heat_loss_confidence_samples": "Seuil d'échantillons Mode B pour application directe sans frein",
           "auto_calibrate_dead_time": "Auto-adaptation douce du temps mort Thêta (Mode B)",
@@ -77,11 +74,6 @@
           "window_sensor": "Capteur d'ouverture de fenêtre",
           "eco_temp": "Température consigne Eco (°C)",
           "away_temp": "Température consigne Absence (°C)",
-          "floor_temp_sensor": "Sonde de boucle d'eau / dalle",
-          "max_floor_temp": "Plafond max température dalle (°C)",
-          "min_floor_temp": "Seuil hors-gel dalle (°C)",
-          "solar_sensor": "Capteur de rayonnement solaire / luminosité",
-          "wind_sensor": "Capteur de vitesse du vent / anémomètre",
           "auto_calibrate_heat_loss": "Auto-adaptation douce du coefficient H (Mode B)",
           "heat_loss_confidence_samples": "Seuil d'échantillons Mode B pour application directe sans frein",
           "auto_calibrate_dead_time": "Auto-adaptation douce du temps mort Thêta (Mode B)",
@@ -166,10 +158,17 @@
           "peak_cycle_cap": "Fin cycle HP",
           "max_run_cap": "Pause diffusion",
           "thermal_runaway": "Emballement",
-          "floor_max_cutoff": "Surchauffe dalle",
-          "floor_freeze_guard": "Hors-gel dalle",
           "cycle_budget_exhausted": "Budget cycles"
         }
+      },
+      "slab_power_w": {
+        "name": "Puissance thermique dalle"
+      },
+      "heat_loss_power_w": {
+        "name": "Puissance pertes extérieures"
+      },
+      "residual_power_w": {
+        "name": "Puissance thermique résiduelle"
       }
     },
     "climate": {
@@ -214,14 +213,14 @@
           "decision_reason": {
             "name": "Motif de décision"
           },
-          "floor_temperature": {
-            "name": "Température dalle / eau"
+          "slab_power_w": {
+            "name": "Puissance thermique dalle"
           },
-          "max_floor_temperature": {
-            "name": "Plafond max dalle"
+          "heat_loss_power_w": {
+            "name": "Puissance pertes extérieures"
           },
-          "min_floor_temperature": {
-            "name": "Seuil hors-gel dalle"
+          "residual_power_w": {
+            "name": "Puissance thermique résiduelle"
           },
           "off_peak_active": {
             "name": "Heures Creuses actives"

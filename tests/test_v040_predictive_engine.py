@@ -436,11 +436,13 @@ def test_decision_key_resets_to_idle_when_room_stabilizes(base_config):
             await thermostat._async_control_heating(now=t0)
         assert thermostat._decision_key == DECISION_ENERGY_BALANCE_SATISFIED
 
-        # Tick 2: room warms up to 19.2°C (stable) -> must transition cleanly back to idle!
+        # Tick 2: slab has dissipated and room is stable at 19.2°C -> must transition cleanly back to idle!
         t1 = t0 + timedelta(minutes=15)
+        thermostat._slab_energy_pulses = []
+        thermostat._slab_energy_in_transit_kwh = 0.0
         thermostat._cur_temp = 19.2
         thermostat._filtered_temp = 19.2
-        thermostat._temp_projected = 19.3
+        thermostat._temp_projected = 19.1
         with patch("homeassistant.util.dt.utcnow", return_value=t1):
             await thermostat._async_control_heating(now=t1)
         assert thermostat._decision_key == DECISION_IDLE
@@ -660,7 +662,7 @@ def test_non_circular_24h_energy_balance_heat_loss_calibration(base_config):
 
 
 def test_temp_projected_includes_slab_energy_in_transit_when_cooling(base_config):
-    """[v0.4.3] T_projected reflects net slab energy in transit when heat wave has not yet accelerated dT/dt."""
+    """[M-10] T_projected reflects full slab energy in transit via pure heat balance without artificial +0.5°C cap."""
     t0 = datetime(2026, 11, 27, 8, 0, 0, tzinfo=UTC)
     hass = _mock_hass_states({})
     thermostat = PwmFloorHeatingThermostat(hass, base_config)
@@ -671,19 +673,20 @@ def test_temp_projected_includes_slab_energy_in_transit_when_cooling(base_config
     thermostat._derivative_smooth = -0.04
     thermostat._observer_last_update = t0 - timedelta(minutes=5)
 
-    # Without E_transit: pure linear extrapolation (~18.72°C)
+    # Without E_transit: T_filtered - E_ext / C_eff
     thermostat._slab_energy_in_transit_kwh = 0.0
     thermostat._update_trajectory_projection(t0)
     proj_without = thermostat._temp_projected
 
-    # With 2.0 kWh in transit: net transit boost lifts T_projected (bounded <= +0.5°C)
+    # With 2.0 kWh in transit: lifts T_projected by exactly 2.0 / C_eff
     thermostat._slab_energy_in_transit_kwh = 2.0
     thermostat._observer_last_update = t0
     thermostat._update_trajectory_projection(t0 + timedelta(minutes=1))
     proj_with = thermostat._temp_projected
 
+    c_eff = thermostat._effective_thermal_capacity_kwh_k()
     assert proj_with > proj_without
-    assert (proj_with - proj_without) <= 0.55
+    assert abs((proj_with - proj_without) - (2.0 / c_eff)) < 0.05
 
 
 def test_dead_time_calibration_requires_relaxed_slab_rest(base_config):
@@ -753,54 +756,6 @@ def _populate_energy_balance(thermostat, t0, e_kwh=40.82, tin=18.8, tout=4.7):
     thermostat._cumulative_injected_kwh = e_kwh
 
 
-def test_mode_a_solar_credit_corrects_underestimated_heat_loss(base_config):
-    """[v0.4.4] Solar gains accumulated during the window are added to injected energy."""
-
-    async def _test():
-        t0 = datetime(2026, 11, 27, 8, 0, 0, tzinfo=UTC)
-        hass = _mock_hass_states(
-            {
-                "weather.meteo_france": ("cloudy", {}),
-                "binary_sensor.heures_creuses_nuit": ("off", {}),
-            }
-        )
-        forecasts = [
-            {"datetime": (t0 + timedelta(hours=i)).isoformat(), "temperature": 4.7}
-            for i in range(24)
-        ]
-        hass.services.async_call = AsyncMock(
-            return_value={"weather.meteo_france": {"forecast": forecasts}}
-        )
-
-        cfg = dict(base_config)
-        cfg["heat_loss_wk"] = 13.1
-        cfg["power_watts"] = 6500.0
-        cfg["auto_calibrate_heat_loss"] = False
-
-        thermostat = PwmFloorHeatingThermostat(hass, cfg)
-        thermostat._hvac_mode = HVACMode.HEAT
-        thermostat._target_temp = 19.0
-        thermostat._cur_temp = 18.8
-        thermostat._outdoor_temp = 4.7
-
-        _populate_energy_balance(thermostat, t0)
-        # 10 kWh of solar gain accumulated across the window (cumulative 0 -> 10)
-        thermostat._solar_credit_history = [
-            (t0 - timedelta(hours=24 - i), 10.0 * i / 24.0) for i in range(24)
-        ]
-        thermostat._cumulative_solar_credit_kwh = 10.0
-
-        with patch("homeassistant.util.dt.utcnow", return_value=t0):
-            await thermostat._async_control_heating(now=t0)
-
-        # Without solar correction H would be ~120.6 W/K; with +10 kWh it is ~150.3 W/K
-        assert thermostat._heat_loss_measured_wk is not None
-        assert 145.0 <= thermostat._heat_loss_measured_wk <= 156.0
-        assert thermostat._heat_loss_samples_count == 1
-
-    asyncio.run(_test())
-
-
 def test_mode_a_rejects_window_contaminated_sampling_window(base_config):
     """[v0.4.4] Sampling is skipped when a ventilation event occurred during the window."""
 
@@ -843,38 +798,48 @@ def test_mode_a_rejects_window_contaminated_sampling_window(base_config):
     asyncio.run(_test())
 
 
-def test_transit_boost_fades_smoothly_with_derivative(base_config):
-    """[v0.4.4] Transit boost fades linearly instead of dropping discontinuously."""
+def test_heat_balance_projection_and_power_sensors(base_config):
+    """[M-10] temp_projected_ahead follows pure heat balance H(t) = Slab(t) - Ext(t) with instantaneous powers."""
 
     t0 = datetime(2026, 11, 27, 8, 0, 0, tzinfo=UTC)
     hass = _mock_hass_states({})
-    thermostat = PwmFloorHeatingThermostat(hass, base_config)
-    thermostat._cur_temp = 18.8
-    thermostat._filtered_temp = 18.8
-    thermostat._outdoor_temp = 10.0
-    thermostat._effective_heat_loss = 10.0  # Keep e_loss_theta negligible vs 2 kWh
-    thermostat._slab_energy_in_transit_kwh = 2.0
+    cfg = dict(base_config)
+    cfg["heat_loss_wk"] = 100.0
+    cfg["slab_tau_hours"] = 15.0
+    cfg["dead_time_hours"] = 1.5
+    thermostat = PwmFloorHeatingThermostat(hass, cfg)
+    thermostat._cur_temp = 19.0
+    thermostat._filtered_temp = 19.0
+    thermostat._outdoor_temp = 9.0
+    thermostat._effective_heat_loss = 100.0
+    thermostat._effective_dead_time = 1.5
+    thermostat._temp_derivative = 0.2
+    thermostat._derivative_smooth = 0.2
+    thermostat._observer_last_update = t0
 
-    def boost_for(deriv: float, minutes: int) -> float:
-        thermostat._temp_derivative = deriv
-        thermostat._derivative_smooth = deriv
-        thermostat._observer_last_update = t0 + timedelta(minutes=minutes - 1)
-        thermostat._update_trajectory_projection(t0 + timedelta(minutes=minutes))
-        return (
-            thermostat._temp_projected
-            - thermostat._filtered_temp
-            - thermostat._effective_dead_time * thermostat._derivative_smooth
-        )
+    # Active slab pulse: 4.5 kWh injected 0.75h ago over transit_horizon = 1.5 * 1.5 = 2.25h
+    # Remaining E_slab = 4.5 * (1 - 0.75 / 2.25) = 3.0 kWh; P_slab = (4.5 / 2.25) * 1000 = 2000 W
+    thermostat._slab_energy_pulses = [(t0 - timedelta(minutes=45), 4.5)]
+    thermostat._update_trajectory_projection(t0 + timedelta(minutes=1))
 
-    b_full = boost_for(-0.04, 1)     # Full boost
-    b_edge = boost_for(0.05, 3)      # Fade start: still full boost (continuity)
-    b_mid = boost_for(0.10, 5)       # Half fade
-    b_off = boost_for(0.20, 7)       # Beyond fade end: zero boost
+    c_eff = thermostat._effective_thermal_capacity_kwh_k()  # (100 * 15) / 1000 = 1.5 kWh/K
+    assert abs(c_eff - 1.5) < 1e-6
 
-    assert b_full > 0.0
-    assert abs(b_edge - b_full) < 0.05  # No discontinuity at the old hard threshold
-    assert 0.2 * b_full <= b_mid <= 0.8 * b_full
-    assert abs(b_off) < 1e-9
+    # P_ext = 100 * (19.0 - 9.0) = 1000 W; E_ext = 1.0 kW * 1.5h = 1.5 kWh
+    assert abs(thermostat._slab_power_w - 2000.0) < 10.0
+    assert abs(thermostat._heat_loss_power_w - 1000.0) < 10.0
+
+    # T_proj = T_filtered + (E_slab - E_ext) / C_eff (monotonic, no derivative fade plateau)
+    expected_e_slab = thermostat._compute_slab_energy_in_transit(t0 + timedelta(minutes=1))
+    expected_e_ext = (thermostat._heat_loss_power_w / 1000.0) * 1.5
+    expected_t_proj = thermostat._filtered_temp + (expected_e_slab - expected_e_ext) / c_eff
+    assert abs(thermostat._temp_projected - expected_t_proj) < 1e-4
+
+    # P_residual = C_eff * dT/dt * 1000 - (P_slab - P_ext)
+    expected_p_res = c_eff * thermostat._derivative_smooth * 1000.0 - (
+        thermostat._slab_power_w - thermostat._heat_loss_power_w
+    )
+    assert abs(thermostat._residual_power_w - round(expected_p_res, 1)) < 1.0
 
 
 def test_auto_diffusion_pause_after_peak_cycle_cap(base_config):

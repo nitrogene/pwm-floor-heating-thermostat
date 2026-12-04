@@ -5,6 +5,15 @@ All items are strictly ordered from **most critical to least critical**.
 
 ---
 
+## Next — Heat-Balance Projected Temperature, Config Cleanup & Energy Balance Telemetry
+
+- [x] **[CORE - M-10] Pure Heat-Balance Projection & Telemetry Cleanup (`climate.py`, `const.py`, `config_flow.py`, `sensor.py`, `tests/`) :**
+  1. **Remove unused configuration options:** Drop `solar_sensor` (`solar_credit_kwh`), `wind_sensor` (`wind_factor` / `wind_speed`), and `floor_temp_sensor` (`max_floor_temp` / `min_floor_temp` water temperature protection) from `config_flow.py`, `climate.py`, `const.py`, `diagnostics.py`, and translations (silently ignore legacy keys on existing config entries).
+  2. **Compute `temp_projected_ahead` via pure heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$:** Replace the `theta_eff * dT/dt + transit_boost` (and `0.05–0.15 °C/h` fade) logic in `_update_trajectory_projection()` with $T_{\text{proj}} = T_{\text{filtered}} + \frac{E_{\text{slab}} - E_{\text{ext}}}{C_{\text{eff}}}$, eliminating artificial plateaus and double-counting.
+  3. **Expose all heat-balance quantities as diagnostic sensors in Home Assistant:** Add dedicated power sensors (in W) for `P_slab` (heat currently released by the slab), `P_ext` (envelope heat loss), and `P_residual` (unexplained residual gain/loss between observed/real and modeled/projected behavior) so the full thermal balance can be graphed directly in Lovelace.
+
+---
+
 ## v0.4.4 — Solar-Corrected Mode A, Window Contamination Guard, Smooth Transit Fade & Auto Diffusion Pause
 
 - [x] **[CORE - M-09] Review & Field Fixes for v0.4.3 Regulation (`climate.py`, `const.py`, `tests/`) :**

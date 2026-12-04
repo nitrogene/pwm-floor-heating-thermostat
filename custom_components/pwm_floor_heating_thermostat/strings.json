@@ -20,9 +20,6 @@
           "power_watts": "Heater Thermal Power (W)",
           "slab_tau_hours": "Thermal Slab Time Constant (hours)",
           "dead_time_hours": "Slab Dead Time delay (hours)",
-          "floor_temp_sensor": "Floor / Water Loop Temperature Sensor",
-          "solar_sensor": "Solar Irradiance / Illuminance Sensor",
-          "wind_sensor": "Wind Speed Sensor",
           "auto_calibrate_heat_loss": "Mode B Auto-Adaptation of Heat Loss H",
           "heat_loss_confidence_samples": "Mode B Confidence Samples for Direct Application",
           "auto_calibrate_dead_time": "Mode B Auto-Adaptation of Dead Time Theta",
@@ -67,11 +64,6 @@
           "window_sensor": "Physical Window Contact Sensor",
           "eco_temp": "Eco Preset Temperature (°C)",
           "away_temp": "Away Preset Temperature (°C)",
-          "floor_temp_sensor": "Floor / Water Loop Temperature Sensor",
-          "max_floor_temp": "Max Floor Temperature Limit (°C)",
-          "min_floor_temp": "Floor Freeze Protection Limit (°C)",
-          "solar_sensor": "Solar Irradiance / Illuminance Sensor",
-          "wind_sensor": "Wind Speed Sensor",
           "auto_calibrate_heat_loss": "Mode B Auto-Adaptation of Heat Loss H",
           "heat_loss_confidence_samples": "Mode B Confidence Samples for Direct Application",
           "auto_calibrate_dead_time": "Mode B Auto-Adaptation of Dead Time Theta",
@@ -144,10 +136,17 @@
           "peak_cycle_cap": "Peak cycle cap",
           "max_run_cap": "Max run pause",
           "thermal_runaway": "Thermal runaway",
-          "floor_max_cutoff": "Floor max cutoff",
-          "floor_freeze_guard": "Floor freeze guard",
           "cycle_budget_exhausted": "Cycle budget full"
         }
+      },
+      "slab_power_w": {
+        "name": "Slab thermal power"
+      },
+      "heat_loss_power_w": {
+        "name": "Outdoor heat loss power"
+      },
+      "residual_power_w": {
+        "name": "Residual thermal power"
       }
     },
     "climate": {
@@ -192,14 +191,14 @@
           "decision_reason": {
             "name": "Decision Reason"
           },
-          "floor_temperature": {
-            "name": "Floor / Water Temperature"
+          "slab_power_w": {
+            "name": "Slab Thermal Power"
           },
-          "max_floor_temperature": {
-            "name": "Max Floor Temperature Limit"
+          "heat_loss_power_w": {
+            "name": "Outdoor Heat Loss Power"
           },
-          "min_floor_temperature": {
-            "name": "Min Floor Temperature Limit"
+          "residual_power_w": {
+            "name": "Residual Thermal Power"
           },
           "off_peak_active": {
             "name": "Off-Peak Tariff Active"

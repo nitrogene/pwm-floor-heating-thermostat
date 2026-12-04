@@ -26,7 +26,6 @@ from .const import (
     CONF_DEAD_TIME,
     CONF_DRY_RUN,
     CONF_ECO_TEMP,
-    CONF_FLOOR_TEMP_SENSOR,
     CONF_HARD_OVERSHOOT_MARGIN,
     CONF_HEAT_LOSS,
     CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
@@ -34,9 +33,7 @@ from .const import (
     CONF_KALATA_PROCESS_NOISE,
     CONF_MAX_CONTINUOUS_RUN_MINUTES,
     CONF_MAX_CYCLES_PER_DAY,
-    CONF_MAX_FLOOR_TEMP,
     CONF_MIN_CYCLE_DURATION,
-    CONF_MIN_FLOOR_TEMP,
     CONF_MIN_OFF_CYCLE_DURATION,
     CONF_OBSERVED_HEATER,
     CONF_OFF_PEAK_COMFORT_MARGIN,
@@ -53,11 +50,9 @@ from .const import (
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
     CONF_SLAB_TIME_CONSTANT,
-    CONF_SOLAR_SENSOR,
     CONF_TARGET_SENSOR,
     CONF_THERMAL_RUNAWAY_DERIVATIVE,
     CONF_WEATHER_ENTITY,
-    CONF_WIND_SENSOR,
     CONF_WINDOW_DETECTION,
     CONF_WINDOW_DETECTION_SENSOR,
     CONF_WINDOW_SENSOR,
@@ -74,8 +69,6 @@ from .const import (
     DEFAULT_KALATA_PROCESS_NOISE,
     DEFAULT_MAX_CONTINUOUS_RUN_MINUTES,
     DEFAULT_MAX_CYCLES,
-    DEFAULT_MAX_FLOOR_TEMP,
-    DEFAULT_MIN_FLOOR_TEMP,
     DEFAULT_NAME,
     DEFAULT_OFF_PEAK_COMFORT_MARGIN,
     DEFAULT_OFF_PEAK_DURATION_HOURS,
@@ -217,15 +210,6 @@ class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         unit_of_measurement="h",
                         mode=selector.NumberSelectorMode.BOX,
                     )
-                ),
-                vol.Optional(CONF_FLOOR_TEMP_SENSOR): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor"])
-                ),
-                vol.Optional(CONF_SOLAR_SENSOR): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
-                ),
-                vol.Optional(CONF_WIND_SENSOR): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
                 ),
                 vol.Optional(
                     CONF_AUTO_CALIBRATE_HEAT_LOSS,
@@ -605,48 +589,6 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                         unit_of_measurement="°C",
                         mode=selector.NumberSelectorMode.BOX,
                     )
-                ),
-                vol.Optional(
-                    CONF_FLOOR_TEMP_SENSOR,
-                    description={"suggested_value": curr.get(CONF_FLOOR_TEMP_SENSOR)},
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor"])
-                ),
-                vol.Required(
-                    CONF_MAX_FLOOR_TEMP,
-                    default=float(curr.get(CONF_MAX_FLOOR_TEMP, DEFAULT_MAX_FLOOR_TEMP)),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=20.0,
-                        max=35.0,
-                        step=0.5,
-                        unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_MIN_FLOOR_TEMP,
-                    default=float(curr.get(CONF_MIN_FLOOR_TEMP, DEFAULT_MIN_FLOOR_TEMP)),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=5.0,
-                        max=20.0,
-                        step=0.5,
-                        unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_SOLAR_SENSOR,
-                    description={"suggested_value": curr.get(CONF_SOLAR_SENSOR)},
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
-                ),
-                vol.Optional(
-                    CONF_WIND_SENSOR,
-                    description={"suggested_value": curr.get(CONF_WIND_SENSOR)},
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["sensor", "weather"])
                 ),
                 vol.Required(
                     CONF_AUTO_CALIBRATE_HEAT_LOSS,

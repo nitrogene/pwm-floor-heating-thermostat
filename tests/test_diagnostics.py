@@ -27,7 +27,6 @@ def test_diagnostics_returns_sanitized_data():
         thermostat._cur_temp = 21.3
         thermostat._target_temp = 19.0
         thermostat._outdoor_temp = 10.0
-        thermostat._floor_temp = None
         thermostat._decision_reason = "Idle"
         thermostat._temp_derivative = -0.15
         thermostat._temp_projected = 20.95
@@ -40,15 +39,15 @@ def test_diagnostics_returns_sanitized_data():
         thermostat._heat_loss = 15.0
         thermostat._effective_heat_loss = 14.8
         thermostat._auto_calibrate_heat_loss = True
-        thermostat._wind_factor = 1.05
-        thermostat._wind_speed = 25.0
         thermostat._power_watts = 3250.0
+        thermostat._slab_power_w = 1200.0
+        thermostat._heat_loss_power_w = 133.2
+        thermostat._residual_power_w = 45.0
         thermostat._forecast_energy_need_24h_kwh = 3.6
         thermostat._slab_energy_in_transit_kwh = 0.85
         thermostat._planned_heating_hours = 0.61
         thermostat._demand_curve_tier = "weather_api"
         thermostat._off_peak_comfort_margin = 0.3
-        thermostat._solar_credit_kwh = 0.5
         thermostat._hours_run_today = 0.5
         thermostat._window_detection_enabled = True
         thermostat._window_open = False
@@ -92,9 +91,9 @@ def test_diagnostics_returns_sanitized_data():
         assert live["heat_loss_factor_wk"] == 15.0
         assert live["effective_heat_loss_wk"] == 14.8
         assert live["auto_calibrate_heat_loss"] is True
-        assert live["wind_factor"] == 1.05
-        assert live["wind_speed"] == 25.0
-        assert live["solar_credit_kwh"] == 0.5
+        assert live["slab_power_w"] == 1200.0
+        assert live["heat_loss_power_w"] == 133.2
+        assert live["residual_power_w"] == 45.0
         assert live["peak_max_run_duration_min"] == 45
         assert live["compressor_cycles_today"] == 2
         assert live["max_cycles_budget"] == 6

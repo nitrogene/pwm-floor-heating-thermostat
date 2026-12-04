@@ -24,11 +24,6 @@ CONF_OFF_PEAK_COMFORT_MARGIN = "off_peak_comfort_margin"
 DEFAULT_OFF_PEAK_COMFORT_MARGIN = 0.3
 CONF_HEURES_CREUSES_SENSOR = "heures_creuses_sensor"  # Alias for backward compatibility
 
-# Floor slab / hydronic loop sensor
-CONF_FLOOR_TEMP_SENSOR = "floor_temp_sensor"
-CONF_MAX_FLOOR_TEMP = "max_floor_temp"
-CONF_MIN_FLOOR_TEMP = "min_floor_temp"
-
 # Simulation / Shadow mode
 CONF_DRY_RUN = "dry_run"
 CONF_OBSERVED_HEATER = "observed_heater"
@@ -58,9 +53,7 @@ CONF_RULE_B_MIN_THRESHOLD = "rule_b_min_threshold"  # Minimum threshold for Rule
 DEFAULT_RULE_B_MIN_THRESHOLD = 0.25  # °C
 MAX_RULE_B_THRESHOLD = 0.60  # Maximum ceiling (°C) for Rule B anticipation threshold
 
-# Environmental sensors (solar irradiance & wind convective loss)
-CONF_SOLAR_SENSOR = "solar_sensor"
-CONF_WIND_SENSOR = "wind_sensor"
+# Weather forecast entity
 CONF_WEATHER_ENTITY = "weather_entity"
 WEATHER_FORECAST_CACHE_TTL_SECONDS = 900  # 15 minutes cache for weather.get_forecasts
 
@@ -118,9 +111,6 @@ DEFAULT_MIN_TEMP = 16.0
 DEFAULT_MAX_TEMP = 26.0
 DEFAULT_DRY_RUN = False
 
-DEFAULT_MAX_FLOOR_TEMP = 28.0          # DTU 65.14 barefoot comfort limit
-DEFAULT_MIN_FLOOR_TEMP = 14.0          # Floor frost protection limit
-
 DEFAULT_HEAT_LOSS = 60.0               # ~60 W/K for an average living room
 DEFAULT_POWER_WATTS = 6500.0           # 2x Danfoss M26DX compressors (~6.5 kW th)
 DEFAULT_SLAB_TAU_HOURS = 15.0          # ~15 hours slab inertia
@@ -144,36 +134,26 @@ WINDOW_DERIVATIVE_THRESHOLD = -1.5              # Negative hourly derivative thr
 POST_AIRING_RECOVERY_MINUTES = DEFAULT_POST_AIRING_RECOVERY_MINUTES  # Backward-compatible alias
 POST_AIRING_MAX_DERIVATIVE = 0.05               # Max allowed positive derivative during post-airing recovery (°C/h)
 
-# Slab energy-in-transit projection boost (v0.4.4)
-TRANSIT_BOOST_MAX_C = 0.5              # Max +0.5°C added to temp_projected_ahead from E_transit
-TRANSIT_BOOST_FADE_START_DERIV = 0.05  # Full boost below this dT/dt (°C/h)
-TRANSIT_BOOST_FADE_END_DERIV = 0.15    # Boost fades linearly to 0 at this dT/dt (°C/h)
 PEAK_DIFFUSION_PAUSE_MAX_MINUTES = 60  # Max automatic diffusion pause after peak_cycle_cap (min)
 ATTR_COUNTERS_DATE = "counters_date"
 ATTR_AMBIENT_TRIM_RATIO = "ambient_trim_ratio"
-ATTR_SOLAR_CREDIT_KWH = "solar_credit_kwh"
 ATTR_EFFECTIVE_HEAT_LOSS_WK = "effective_heat_loss_wk"
 ATTR_HEAT_LOSS_CONFIDENCE_SAMPLES = "heat_loss_confidence_samples"
 
-# Ambient supervisor and solar parameters
+# Ambient supervisor & calibration parameters
 AMBIENT_TRIM_MIN = 0.80                         # Max 20% quota reduction on warm rooms
 AMBIENT_TRIM_MAX = 1.25                         # Max 25% quota boost on cold rooms
 AMBIENT_TRIM_GAIN = 0.15                        # 15% quota trim per °C of room error
-SOLAR_MORNING_CUTOFF_HOUR = 9                   # Local hour before which solar credit is strictly 0.0 (morning comfort guard)
-SOLAR_MAX_CREDIT_RATIO = 0.25                   # Max 25% quota reduction from daytime solar irradiance
 AUTO_CALIBRATE_MIN_SAMPLES = 3                  # Minimum validated night decay samples before engaging Mode B
 AUTO_CALIBRATE_MAX_DEVIATION = 0.20             # Max +/-20% variation allowed around configured baseline H
 
-# Wind convective amplification parameters
-WIND_SPEED_CALM_THRESHOLD = 15.0                # Calm wind threshold below which forced convection is negligible (km/h)
-WIND_AMPLIFICATION_GAIN = 0.005                 # +0.5% heat loss boost per km/h above calm threshold
-WIND_MAX_AMPLIFICATION = 1.25                   # Maximum +25% heat loss boost from high wind
+# Dead time & heat-balance telemetry attributes
 DEAD_TIME_MIN_SAMPLES = 3                       # Minimum validated cycles before soft adapting dead time
 DEAD_TIME_MAX_DEVIATION = 0.25                  # Max +/-25% variation allowed around configured baseline dead time
 
-# Wind & dead time telemetry attributes
-ATTR_WIND_FACTOR = "wind_factor"
-ATTR_WIND_SPEED = "wind_speed"
+ATTR_SLAB_POWER_W = "slab_power_w"
+ATTR_HEAT_LOSS_POWER_W = "heat_loss_power_w"
+ATTR_RESIDUAL_POWER_W = "residual_power_w"
 ATTR_DEAD_TIME_MEASURED_HOURS = "dead_time_measured_hours"
 ATTR_DEAD_TIME_SAMPLES_COUNT = "dead_time_samples_count"
 ATTR_EFFECTIVE_DEAD_TIME_HOURS = "effective_dead_time_hours"
@@ -221,8 +201,6 @@ DECISION_STAGGERED_STARTUP = "staggered_startup"
 DECISION_PEAK_CYCLE_CAP = "peak_cycle_cap"
 DECISION_MAX_RUN_CAP = "max_run_cap"
 DECISION_THERMAL_RUNAWAY = "thermal_runaway"
-DECISION_FLOOR_MAX_CUTOFF = "floor_max_cutoff"
-DECISION_FLOOR_FREEZE_GUARD = "floor_freeze_guard"
 DECISION_CYCLE_BUDGET_EXHAUSTED = "cycle_budget_exhausted"
 
 DECISION_OPTIONS = [
@@ -241,7 +219,5 @@ DECISION_OPTIONS = [
     DECISION_PEAK_CYCLE_CAP,
     DECISION_MAX_RUN_CAP,
     DECISION_THERMAL_RUNAWAY,
-    DECISION_FLOOR_MAX_CUTOFF,
-    DECISION_FLOOR_FREEZE_GUARD,
     DECISION_CYCLE_BUDGET_EXHAUSTED,
 ]

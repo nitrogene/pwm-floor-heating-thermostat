@@ -18,6 +18,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     EntityCategory,
     UnitOfEnergy,
+    UnitOfPower,
     UnitOfTemperature,
     UnitOfTime,
 )
@@ -157,6 +158,39 @@ SENSOR_TYPES: tuple[PwmSensorEntityDescription, ...] = (
         options=DECISION_OPTIONS,
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda t: t._decision_key if hasattr(t, "_decision_key") else None,
+    ),
+    PwmSensorEntityDescription(
+        key="slab_power_w",
+        translation_key="slab_power_w",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda t: round(t._slab_power_w, 1)
+        if hasattr(t, "_slab_power_w") and t._slab_power_w is not None
+        else None,
+    ),
+    PwmSensorEntityDescription(
+        key="heat_loss_power_w",
+        translation_key="heat_loss_power_w",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda t: round(t._heat_loss_power_w, 1)
+        if hasattr(t, "_heat_loss_power_w") and t._heat_loss_power_w is not None
+        else None,
+    ),
+    PwmSensorEntityDescription(
+        key="residual_power_w",
+        translation_key="residual_power_w",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda t: round(t._residual_power_w, 1)
+        if hasattr(t, "_residual_power_w") and t._residual_power_w is not None
+        else None,
     ),
 )
 

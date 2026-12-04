@@ -119,8 +119,8 @@ def test_e2e_danfoss_fsm_lifecycle_and_safety_locks(mock_hass, base_config):
     asyncio.run(_test())
 
 
-def test_e2e_dtu_max_floor_cutoff_and_freeze_safeties(mock_hass, base_config):
-    """Verify DTU 65.14 slab water loop safeguards on real entity."""
+def test_e2e_legacy_unused_options_ignored_cleanly(mock_hass, base_config):
+    """Verify legacy floor/solar/wind keys in config are silently ignored without error."""
 
     async def _test():
         thermostat = PwmFloorHeatingThermostat(mock_hass, base_config)
@@ -132,26 +132,10 @@ def test_e2e_dtu_max_floor_cutoff_and_freeze_safeties(mock_hass, base_config):
 
         t0 = datetime(2026, 11, 11, 14, 0, 0, tzinfo=UTC)
 
-        # Normal state: floor return at 22°C -> heating allowed
-        thermostat._floor_temp = 22.0
         with patch("homeassistant.util.dt.utcnow", return_value=t0):
             await thermostat._async_control_heating(now=t0)
             assert thermostat._decision_reason is not None
             assert "Peak-hour strict top-up" in thermostat._decision_reason
-
-        # Slab overheat: floor return reaches 28.5°C >= 28.0°C -> immediate cutoff
-        thermostat._floor_temp = 28.5
-        with patch("homeassistant.util.dt.utcnow", return_value=t0):
-            await thermostat._async_control_heating(now=t0)
-            assert "Floor protection cutoff" in thermostat._decision_reason
-            assert "exceeds slab maximum 28.0°C" in thermostat._decision_reason
-
-        # Slab freeze: floor return drops to 12.0°C <= 14.0°C -> emergency freeze heating
-        thermostat._floor_temp = 12.0
-        thermostat._cur_temp = 22.0  # Even if ambient room is warm
-        with patch("homeassistant.util.dt.utcnow", return_value=t0):
-            await thermostat._async_control_heating(now=t0)
-            assert "Floor freeze protection" in thermostat._decision_reason
 
     asyncio.run(_test())
 

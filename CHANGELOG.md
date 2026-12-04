@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Heat-Balance Telemetry Sensors (`slab_power_w`, `heat_loss_power_w`, `residual_power_w`)**: Added 3 diagnostic power sensors (in W) and corresponding climate attributes to expose the instantaneous slab thermal power ($P_{\text{slab}}$), outdoor envelope heat loss ($P_{\text{ext}}$), and unexplained residual thermal power ($P_{\text{residual}} = C_{\text{eff}} \cdot \frac{dT}{dt} - (P_{\text{slab}} - P_{\text{ext}})$).
+
+### Changed
+- **Pure Heat-Balance Projected Temperature (`temp_projected_ahead`)**: Replaced the derivative + `transit_boost` fade formula in `_update_trajectory_projection()` with a deterministic heat balance $T_{\text{proj}} = T_{\text{filtered}} + \frac{E_{\text{slab}} - E_{\text{ext}}}{C_{\text{eff}}}$, eliminating non-physical plateaus and double-counting.
+
+### Removed
+- **Unused Configuration Options (`solar_sensor`, `wind_sensor`, `floor_temp_sensor`)**: Removed solar irradiance credit, wind convective amplification, and hydronic floor loop temperature sensors (`max_floor_temp` / `min_floor_temp`) from config flow, climate logic, diagnostics, and translations (legacy keys on existing config entries are silently ignored).
+
+---
+
 ## [0.4.4] - 2026-11-29
 
 ### Added

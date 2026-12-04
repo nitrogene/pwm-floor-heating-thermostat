@@ -127,7 +127,8 @@ def test_observer_frozen_during_airing_and_passive_recovery():
             t._update_trajectory_projection(t_after)
         assert t._window_recovery_until is None
         assert t._filtered_temp == 18.9
-        assert t._temp_projected == 18.9
+        # Heat-balance projection reflects passive outdoor heat loss (E_slab=0, E_ext>0)
+        assert t._temp_projected < 18.9
         assert t._derivative_smooth == 0.0
 
     asyncio.run(_test())

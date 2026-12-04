@@ -11,11 +11,11 @@ from custom_components.pwm_floor_heating_thermostat.const import (
     AMBIENT_TRIM_MAX,
     AMBIENT_TRIM_MIN,
     ATTR_EFFECTIVE_HEAT_LOSS_WK,
-    ATTR_SOLAR_CREDIT_KWH,
+    ATTR_HEAT_LOSS_POWER_W,
+    ATTR_RESIDUAL_POWER_W,
+    ATTR_SLAB_POWER_W,
     AUTO_CALIBRATE_MAX_DEVIATION,
     AUTO_CALIBRATE_MIN_SAMPLES,
-    SOLAR_MAX_CREDIT_RATIO,
-    SOLAR_MORNING_CUTOFF_HOUR,
 )
 
 
@@ -44,28 +44,6 @@ def calculate_effective_heat_loss(
     return round(max(min_h, min(max_h, measured_h)), 1)
 
 
-def calculate_solar_credit(
-    local_hour: int,
-    off_peak_active: bool,
-    cur_temp: float | None,
-    target_temp: float,
-    trimmed_energy_kwh: float,
-    solar_val: float | None,
-) -> float:
-    """Calculate solar credit with morning comfort floor guard identical to climate.py."""
-    comfort_guard_active = (
-        local_hour < SOLAR_MORNING_CUTOFF_HOUR
-        or off_peak_active
-        or (cur_temp is not None and cur_temp < (target_temp - 0.3))
-    )
-    if comfort_guard_active or solar_val is None or solar_val <= 50.0:
-        return 0.0
-
-    solar_factor = min(1.0, max(0.0, (solar_val - 50.0) / 750.0))
-    max_solar_credit = trimmed_energy_kwh * SOLAR_MAX_CREDIT_RATIO
-    return round(max_solar_credit * solar_factor, 2)
-
-
 def test_ambient_supervisor_scaling_and_clamping():
     """Verify ambient supervisor trim ratio scaling and strict clamping [0.80, 1.25]."""
     # 1. Nominal equilibrium (cur == target) -> 1.0
@@ -85,85 +63,6 @@ def test_ambient_supervisor_scaling_and_clamping():
 
     # 6. Unknown current temperature -> fallback 1.0
     assert calculate_ambient_trim(cur_temp=None, target_temp=19.0) == 1.0
-
-
-def test_morning_wake_up_comfort_guard_solar_credit():
-    """Verify morning wake-up comfort guard prevents solar credit from starving nighttime/morning heating."""
-    trimmed_quota = 10.0  # 10 kWh daily demand
-
-    # 1. Early morning (07:00 AM) with bright forecasted sun (800 W/m²) -> Credit MUST be 0.0
-    credit_7am = calculate_solar_credit(
-        local_hour=7,
-        off_peak_active=False,
-        cur_temp=19.0,
-        target_temp=19.0,
-        trimmed_energy_kwh=trimmed_quota,
-        solar_val=800.0,
-    )
-    assert credit_7am == 0.0, "Morning comfort guard must force solar credit to 0.0 before 9:00 AM"
-
-    # 2. Nighttime off-peak recharge (02:00 AM) -> Credit MUST be 0.0
-    credit_night = calculate_solar_credit(
-        local_hour=2,
-        off_peak_active=True,
-        cur_temp=18.8,
-        target_temp=19.0,
-        trimmed_energy_kwh=trimmed_quota,
-        solar_val=600.0,
-    )
-    assert credit_night == 0.0, "Off-peak recharge must never be reduced by solar credit"
-
-    # 3. Afternoon (14:00) but room is uncomfortably cold (18.6°C for target 19.0°C) -> Credit MUST be 0.0
-    credit_cold_room = calculate_solar_credit(
-        local_hour=14,
-        off_peak_active=False,
-        cur_temp=18.6,
-        target_temp=19.0,
-        trimmed_energy_kwh=trimmed_quota,
-        solar_val=700.0,
-    )
-    assert credit_cold_room == 0.0, "Solar credit must be inhibited if room temperature is below target - 0.3°C"
-
-
-def test_daytime_solar_credit_application_and_clamping():
-    """Verify daytime solar credit calculates proportional reduction bounded by SOLAR_MAX_CREDIT_RATIO."""
-    trimmed_quota = 10.0  # 10 kWh daily demand
-
-    # 1. Afternoon (13:00) with maximum solar irradiance (800 W/m²), room at target 19.0°C
-    credit_full_sun = calculate_solar_credit(
-        local_hour=13,
-        off_peak_active=False,
-        cur_temp=19.0,
-        target_temp=19.0,
-        trimmed_energy_kwh=trimmed_quota,
-        solar_val=800.0,
-    )
-    # Max credit = 10.0 * 0.25 = 2.5 kWh
-    assert credit_full_sun == 2.5
-
-    # 2. Afternoon with moderate diffuse light (425 W/m²)
-    # solar_factor = (425 - 50) / 750 = 375 / 750 = 0.50
-    # credit = 2.5 * 0.5 = 1.25 kWh
-    credit_moderate_sun = calculate_solar_credit(
-        local_hour=13,
-        off_peak_active=False,
-        cur_temp=19.0,
-        target_temp=19.0,
-        trimmed_energy_kwh=trimmed_quota,
-        solar_val=425.0,
-    )
-    assert credit_moderate_sun == 1.25
-
-    # 3. Overcast / low light (40 W/m² <= 50 W/m² threshold) -> 0.0
-    credit_overcast = calculate_solar_credit(
-        local_hour=13,
-        off_peak_active=False,
-        cur_temp=19.0,
-        target_temp=19.0,
-        trimmed_energy_kwh=trimmed_quota,
-        solar_val=40.0,
-    )
-    assert credit_overcast == 0.0
 
 
 def test_mode_b_auto_calibration_heat_loss():
@@ -198,17 +97,20 @@ def test_thermostat_extra_state_attributes_v025():
         "heater": "switch.heater",
         "heat_loss_wk": 50.0,
         "auto_calibrate_heat_loss": True,
-        "solar_sensor": "sensor.solar_power",
     }
     thermostat = PwmFloorHeatingThermostat(hass, config)
     thermostat._cur_temp = 18.5
     thermostat._outdoor_temp = 5.0
     thermostat._target_temp = 19.0
-    thermostat._solar_credit_kwh = 1.2
     thermostat._effective_heat_loss = 52.0
+    thermostat._slab_power_w = 1000.0
+    thermostat._heat_loss_power_w = 702.0
+    thermostat._residual_power_w = 150.0
 
     attrs = thermostat.extra_state_attributes
-    assert attrs[ATTR_SOLAR_CREDIT_KWH] == 1.2
+    assert attrs[ATTR_SLAB_POWER_W] == 1000.0
+    assert attrs[ATTR_HEAT_LOSS_POWER_W] == 702.0
+    assert attrs[ATTR_RESIDUAL_POWER_W] == 150.0
     assert attrs[ATTR_EFFECTIVE_HEAT_LOSS_WK] == 52.0
     assert attrs["auto_calibrate_heat_loss"] is True
     assert attrs["peak_max_run_duration_min"] == 45
@@ -229,15 +131,12 @@ def test_peak_hour_top_up_cycle_run_cap():
         cap_sec: float,
         cur_temp: float,
         target_temp: float,
-        floor_temp: float | None = None,
-        min_floor_temp: float = 14.0,
     ) -> bool:
         """Evaluate Rule G logic."""
         error = target_temp - cur_temp
         if should_heat and not off_peak_active and fsm_state in ["running_min_lock", "running_normal"]:
-            is_freeze_emergency = floor_temp is not None and floor_temp <= min_floor_temp
             is_comfort_emergency = error >= COMFORT_SAFETY_DEFICIT_OVERRIDE
-            if active_run_sec >= cap_sec and not is_freeze_emergency and not is_comfort_emergency:
+            if active_run_sec >= cap_sec and not is_comfort_emergency:
                 return False
         return should_heat
 
@@ -298,52 +197,6 @@ def test_peak_hour_top_up_cycle_run_cap():
         )
         is True
     )
-
-    # 5. Reached cap in peak hours but floor frost emergency (12.0°C <= 14.0°C) -> bypasses cap
-    assert (
-        evaluate_peak_cap(
-            should_heat=True,
-            off_peak_active=False,
-            fsm_state=FSM_RUNNING_NORMAL,
-            active_run_sec=50 * 60,
-            cap_sec=cap,
-            cur_temp=18.8,
-            target_temp=19.0,
-            floor_temp=12.0,
-        )
-        is True
-    )
-
-
-def test_wind_convective_amplification():
-    """Verify wind speed convective heat loss factor scaling and clamping [1.0, 1.25]."""
-    from custom_components.pwm_floor_heating_thermostat.const import (
-        WIND_AMPLIFICATION_GAIN,
-        WIND_MAX_AMPLIFICATION,
-        WIND_SPEED_CALM_THRESHOLD,
-    )
-
-    def calculate_wind_factor(wind_speed: float | None) -> float:
-        if wind_speed is None or wind_speed <= WIND_SPEED_CALM_THRESHOLD:
-            return 1.0
-        excess = wind_speed - WIND_SPEED_CALM_THRESHOLD
-        return round(min(WIND_MAX_AMPLIFICATION, 1.0 + WIND_AMPLIFICATION_GAIN * excess), 3)
-
-    # 1. Calm wind (10 km/h <= 15 km/h) -> 1.0
-    assert calculate_wind_factor(10.0) == 1.0
-
-    # 2. Moderate wind (35 km/h) -> excess 20 km/h * 0.005 = +10% -> 1.10
-    assert calculate_wind_factor(35.0) == 1.10
-
-    # 3. Strong wind (55 km/h) -> excess 40 km/h * 0.005 = +20% -> 1.20
-    assert calculate_wind_factor(55.0) == 1.20
-
-    # 4. Severe storm (85 km/h) -> clamped at +25% -> 1.25
-    assert calculate_wind_factor(85.0) == 1.25
-
-    # 5. Missing / None -> 1.0
-    assert calculate_wind_factor(None) == 1.0
-
 
 def test_dead_time_soft_adaptation():
     """Verify dead time soft self-adaptation calculation and strict +/-25% bounds."""
