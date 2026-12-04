@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.5.0] - 2026-12-04
 
 ### Added
 - **Heat-Balance Telemetry Sensors (`slab_power_w`, `heat_loss_power_w`, `residual_power_w`)**: Added 3 diagnostic power sensors (in W) and corresponding climate attributes to expose the instantaneous slab thermal power ($P_{\text{slab}}$), outdoor envelope heat loss ($P_{\text{ext}}$), and unexplained residual thermal power ($P_{\text{residual}} = C_{\text{eff}} \cdot \frac{dT}{dt} - (P_{\text{slab}} - P_{\text{ext}})$).
