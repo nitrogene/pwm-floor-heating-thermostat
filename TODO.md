@@ -5,6 +5,14 @@ All items are strictly ordered from **most critical to least critical**.
 
 ---
 
+## Next — Rename `slab_tau_hours` & Widen Global Thermal Time Constant Range
+
+- [ ] **[CONFIG - M-11] Clarify & Rename `slab_tau_hours` to Global Zone Thermal Time Constant (`const.py`, `config_flow.py`, `climate.py`, `translations/`):**
+  - Rename the UI label/key to `room_tau_hours` (*Global Zone Thermal Time Constant (slab + building)*) while keeping `slab_tau_hours` as a backward-compatible config alias so existing entries migrate seamlessly.
+  - Widen the allowed range in `config_flow.py` (e.g. up to `120.0 h` instead of `60.0 h`) to accurately model heavy-inertia / well-insulated buildings when computing $C_{\text{eff}} = \frac{H_{\text{eff}} \cdot \tau}{1000}$.
+
+---
+
 ## Next — Heat-Balance Projected Temperature, Config Cleanup & Energy Balance Telemetry
 
 - [x] **[CORE - M-10] Pure Heat-Balance Projection & Telemetry Cleanup (`climate.py`, `const.py`, `config_flow.py`, `sensor.py`, `tests/`) :**
