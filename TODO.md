@@ -5,11 +5,20 @@ All items are strictly ordered from **most critical to least critical**.
 
 ---
 
-## Next — Rename `slab_tau_hours` & Widen Global Thermal Time Constant Range
+## Next — Residual-Based Mode A Guard, Delayed Slab Release & v0.5.x Monitoring
 
-- [ ] **[CONFIG - M-11] Clarify & Rename `slab_tau_hours` to Global Zone Thermal Time Constant (`const.py`, `config_flow.py`, `climate.py`, `translations/`):**
-  - Rename the UI label/key to `room_tau_hours` (*Global Zone Thermal Time Constant (slab + building)*) while keeping `slab_tau_hours` as a backward-compatible config alias so existing entries migrate seamlessly.
-  - Widen the allowed range in `config_flow.py` (e.g. up to `120.0 h` instead of `60.0 h`) to accurately model heavy-inertia / well-insulated buildings when computing $C_{\text{eff}} = \frac{H_{\text{eff}} \cdot \tau}{1000}$.
+- [ ] **[CORE - M-12] Residual-Based Solar / Free-Gain Guard for Mode A & Slab Release Curve (`climate.py`, `tests/`):**
+  - **Mode A Free-Gain Contamination Guard:** Reject (or down-weight) 24h Mode A heat-loss calibration windows when accumulated positive `residual_power_w` indicates significant unmodeled free gains (solar irradiance, oven, fireplace, occupancy) — e.g. positive residual energy $> 10\text{–}15\,\%$ of `e_injected_kwh` or mean positive residual $> 100\text{–}150\text{ W}$ — preventing systematic underestimation of $H$ now that `solar_sensor` has been removed. (Prerequisite: `room_tau_hours` / $C_{\text{eff}}$ must be properly calibrated first so `residual_power_w` is unbiased.)
+  - **Delayed Slab Power Release (`P_slab`):** Investigate shifting or shaping the `pulse_kwh` release curve in `_compute_slab_power_w()` to account for slab transport dead time $\theta_{\text{eff}}$, avoiding artificially negative `residual_power_w` at the start of heating cycles.
+  - **Field Monitoring (`model_error_rms`):** Verify over several days of v0.5.x operation that the pure heat-balance `temp_projected_ahead` keeps `rule_b_threshold = 2 * RMS` well calibrated.
+
+---
+
+## Completed — Rename `slab_tau_hours` & Widen Global Thermal Time Constant Range
+
+- [x] **[CONFIG - M-11] Clarify & Rename `slab_tau_hours` to Global Zone Thermal Time Constant (`const.py`, `config_flow.py`, `climate.py`, `translations/`):**
+  - Renamed the UI label/key to `room_tau_hours` (*Global Zone Thermal Time Constant (slab + building)*) while keeping `slab_tau_hours` as a backward-compatible config alias so existing entries migrate seamlessly.
+  - Widened the allowed range in `config_flow.py` to `1.0–120.0 h` (instead of `60.0 h`) to accurately model heavy-inertia / well-insulated buildings when computing $C_{\text{eff}} = \frac{H_{\text{eff}} \cdot \tau}{1000}$.
 
 ---
 

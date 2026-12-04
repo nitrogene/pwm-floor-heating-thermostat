@@ -31,7 +31,8 @@ CONF_OBSERVED_HEATER = "observed_heater"
 # Thermodynamic model physical parameters
 CONF_HEAT_LOSS = "heat_loss_wk"          # Overall room heat loss coefficient (W/K)
 CONF_POWER_WATTS = "power_watts"        # Heat pump thermal output power (W)
-CONF_SLAB_TIME_CONSTANT = "slab_tau_hours"  # Slab thermal inertia time constant (hours)
+CONF_ROOM_TIME_CONSTANT = "room_tau_hours"  # Global zone thermal time constant (slab + building, hours)
+CONF_SLAB_TIME_CONSTANT = "slab_tau_hours"  # Legacy alias for backward compatibility
 CONF_DEAD_TIME = "dead_time_hours"      # Pure slab transport dead time (hours)
 CONF_AUTO_CALIBRATE_HEAT_LOSS = "auto_calibrate_heat_loss"  # Mode B soft self-adaptation of heat loss
 DEFAULT_AUTO_CALIBRATE_HEAT_LOSS = False

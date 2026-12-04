@@ -112,6 +112,7 @@ from .const import (
     CONF_POST_AIRING_RECOVERY_MINUTES,
     CONF_POST_AIRING_RECOVERY_TOLERANCE,
     CONF_POWER_WATTS,
+    CONF_ROOM_TIME_CONSTANT,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
     CONF_SLAB_TIME_CONSTANT,
@@ -194,7 +195,6 @@ from .const import (
     MIN_HEAT_LOSS_WK,
     MULTI_ZONE_STARTUP_COOLDOWN_SECONDS,
     PEAK_DIFFUSION_PAUSE_MAX_MINUTES,
-    POST_AIRING_MAX_DERIVATIVE,
     WEATHER_FORECAST_CACHE_TTL_SECONDS,
     WINDOW_DERIVATIVE_THRESHOLD,
 )
@@ -226,6 +226,7 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
         vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
         vol.Optional(CONF_HEAT_LOSS, default=DEFAULT_HEAT_LOSS): vol.Coerce(float),
         vol.Optional(CONF_POWER_WATTS, default=DEFAULT_POWER_WATTS): vol.Coerce(float),
+        vol.Optional(CONF_ROOM_TIME_CONSTANT): vol.Coerce(float),
         vol.Optional(CONF_SLAB_TIME_CONSTANT, default=DEFAULT_SLAB_TAU_HOURS): vol.Coerce(float),
         vol.Optional(CONF_DEAD_TIME, default=DEFAULT_DEAD_TIME_HOURS): vol.Coerce(float),
         vol.Optional(CONF_MIN_CYCLE_DURATION, default=DEFAULT_MIN_CYCLE): cv.time_period,
@@ -422,7 +423,12 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         # Thermodynamic model parameters
         self._heat_loss = float(config.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS))
         self._power_watts = float(config.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS))
-        self._slab_tau = float(config.get(CONF_SLAB_TIME_CONSTANT, DEFAULT_SLAB_TAU_HOURS))
+        self._slab_tau = float(
+            config.get(
+                CONF_ROOM_TIME_CONSTANT,
+                config.get(CONF_SLAB_TIME_CONSTANT, DEFAULT_SLAB_TAU_HOURS),
+            )
+        )
         self._dead_time = float(config.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS))
 
         # Danfoss compressor safeties
@@ -1506,6 +1512,20 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 total_kwh += pulse_kwh * remaining_frac
         return round(max(0.0, total_kwh), 3)
 
+    def _compute_slab_energy_over_horizon(self, now_utc: datetime, horizon_h: float) -> float:
+        """Compute slab thermal energy (kWh) released between now and now + horizon_h."""
+        if horizon_h <= 0.0:
+            return 0.0
+        transit_horizon_h = max(0.75, 1.5 * max(0.5, self._effective_dead_time))
+        total_kwh = 0.0
+        for ts, pulse_kwh in self._slab_energy_pulses:
+            age_h = (now_utc - ts).total_seconds() / 3600.0
+            start_h = max(0.0, age_h)
+            end_h = min(transit_horizon_h, max(0.0, age_h) + horizon_h)
+            if end_h > start_h:
+                total_kwh += pulse_kwh * ((end_h - start_h) / transit_horizon_h)
+        return round(max(0.0, total_kwh), 3)
+
     def _compute_slab_power_w(self, now_utc: datetime) -> float:
         """Compute instantaneous thermal power (W) currently released by active slab pulses."""
         transit_horizon_h = max(0.75, 1.5 * max(0.5, self._effective_dead_time))
@@ -1601,9 +1621,11 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             st_ws = self.hass.states.get(self._window_sensor)
             if st_ws and st_ws.state not in ["unknown", "unavailable"]:
                 self._window_open = st_ws.state == "on"
-                if self._window_open and self._window_open_time is None:
-                    self._window_open_time = now_utc
-                elif not self._window_open:
+                if self._window_open:
+                    self._last_window_open_ts = now_utc
+                    if self._window_open_time is None:
+                        self._window_open_time = now_utc
+                else:
                     self._window_open_time = None
         else:
             # Automatic thermal drop detection (using smoothed derivative _derivative_smooth)
@@ -1708,7 +1730,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 )
             else:
                 self._heat_loss_power_w = None
-            self._residual_power_w = 0.0
+            self._residual_power_w = None
             self._projection_history.append((now, self._temp_projected))
             cutoff_proj = now - timedelta(hours=max(4.0, (self._effective_dead_time * 2.0) + 1.0))
             self._projection_history = [(t, v) for t, v in self._projection_history if t >= cutoff_proj]
@@ -1755,21 +1777,10 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
             self._observer_last_update = now
 
-        # Ventilation freeze & post-airing rebound damping
-        in_recovery = self._window_recovery_until is not None and now < self._window_recovery_until
-        if self._window_open:
-            # Active window opening: slab has not lost heat like room air, freeze derivative
-            effective_deriv = 0.0
-        elif in_recovery:
-            # Post-airing rebound: cold air warms back against warm surfaces, clamp positive derivative
-            effective_deriv = min(POST_AIRING_MAX_DERIVATIVE, max(-0.5, self._derivative_smooth))
-        else:
-            effective_deriv = self._derivative_smooth
-
         # Pure heat-balance projection at t + theta: H(t) = Slab(t) - Ext(t)
         c_eff = self._effective_thermal_capacity_kwh_k()
         e_slab_kwh = (
-            self._compute_slab_energy_in_transit(now)
+            self._compute_slab_energy_over_horizon(now, self._effective_dead_time)
             if self._slab_energy_pulses
             else self._slab_energy_in_transit_kwh
         )
@@ -1780,7 +1791,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             p_ext_w = self._effective_heat_loss * max(0.0, self._filtered_temp - self._outdoor_temp)
             self._heat_loss_power_w = round(p_ext_w, 1)
             e_ext_kwh = (p_ext_w / 1000.0) * self._effective_dead_time
-            p_net_observed_w = c_eff * effective_deriv * 1000.0
+            p_net_observed_w = c_eff * self._derivative_smooth * 1000.0
             self._residual_power_w = round(p_net_observed_w - (p_slab_w - p_ext_w), 1)
         else:
             self._heat_loss_power_w = None
@@ -2121,7 +2132,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                         should_heat = True
                         self._decision_key = DECISION_ANTICIPATED_DROP
                         self._decision_reason = (
-                            f"Peak-hour strict top-up: projected {round(proj_val, 2)}°C in {self._dead_time}h "
+                            f"Peak-hour strict top-up: projected {round(proj_val, 2)}°C in {round(self._effective_dead_time, 2)}h "
                             f"(slope: {round(self._derivative_smooth, 3)}°C/h, threshold: {rule_b_threshold}°C, "
                             f"deficit before HC: {round(net_energy_needed_kwh, 2)} kWh / {round(delta_t_equiv, 2)}°C)"
                         )
@@ -2146,7 +2157,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 self._decision_key = DECISION_IDLE
                 self._decision_reason = (
                     f"Idle (stable trajectory: curr {self._cur_temp}°C, "
-                    f"projected {round(proj_val, 2)}°C in {self._dead_time}h)"
+                    f"projected {round(proj_val, 2)}°C in {round(self._effective_dead_time, 2)}h)"
                 )
 
             # Hard Ambient Overshoot Ceiling cutoff: unconditional immediate stop if room exceeds target + margin
