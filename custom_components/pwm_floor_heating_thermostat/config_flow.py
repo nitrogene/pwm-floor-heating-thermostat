@@ -47,6 +47,7 @@ from .const import (
     CONF_POST_AIRING_RECOVERY_MINUTES,
     CONF_POST_AIRING_RECOVERY_TOLERANCE,
     CONF_POWER_WATTS,
+    CONF_ROOM_TIME_CONSTANT,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
     CONF_SLAB_TIME_CONSTANT,
@@ -193,10 +194,10 @@ class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Required(CONF_SLAB_TIME_CONSTANT, default=DEFAULT_SLAB_TAU_HOURS): selector.NumberSelector(
+                vol.Required(CONF_ROOM_TIME_CONSTANT, default=DEFAULT_SLAB_TAU_HOURS): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=1.0,
-                        max=60.0,
+                        max=120.0,
                         step=0.5,
                         unit_of_measurement="h",
                         mode=selector.NumberSelectorMode.BOX,
@@ -481,12 +482,17 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                     )
                 ),
                 vol.Required(
-                    CONF_SLAB_TIME_CONSTANT,
-                    default=float(curr.get(CONF_SLAB_TIME_CONSTANT, DEFAULT_SLAB_TAU_HOURS)),
+                    CONF_ROOM_TIME_CONSTANT,
+                    default=float(
+                        curr.get(
+                            CONF_ROOM_TIME_CONSTANT,
+                            curr.get(CONF_SLAB_TIME_CONSTANT, DEFAULT_SLAB_TAU_HOURS),
+                        )
+                    ),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=1.0,
-                        max=60.0,
+                        max=120.0,
                         step=0.5,
                         unit_of_measurement="h",
                         mode=selector.NumberSelectorMode.BOX,

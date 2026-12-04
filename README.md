@@ -186,7 +186,7 @@ climate:
     # Building thermal characteristics
     heat_loss_wk: 60.0          # Thermal loss rate (W/K)
     power_watts: 6500.0         # Useful heat output (W) - e.g. 2x Danfoss M26DX
-    slab_tau_hours: 15.0        # Slab thermal time constant (hours)
+    room_tau_hours: 15.0        # Global zone thermal time constant (slab + building, 1–120 h; alias: slab_tau_hours)
     dead_time_hours: 2.25       # Dead time for heat wave diffusion (hours)
     
     # Mechanical compressor protections (Danfoss specifications)
@@ -248,7 +248,7 @@ climate:
     
     heat_loss_wk: 60.0
     power_watts: 6500.0
-    slab_tau_hours: 15.0
+    room_tau_hours: 15.0
     dead_time_hours: 2.25
     
     # Open Window / Rapid Ventilation Detection

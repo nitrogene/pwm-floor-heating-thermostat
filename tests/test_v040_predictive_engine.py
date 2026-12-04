@@ -894,3 +894,58 @@ def test_auto_diffusion_pause_after_peak_cycle_cap(base_config):
         assert thermostat._fsm_state == FSM_RUNNING_MIN_LOCK
 
     asyncio.run(_test())
+
+
+def test_projection_aligns_e_slab_with_theta_horizon_and_none_residual_on_airing(base_config):
+    """[v0.5.1] Fresh slab pulse releases theta/(1.5*theta)=2/3 of energy over theta_eff, and airing sets residual_power_w=None."""
+
+    t0 = datetime(2026, 12, 4, 8, 0, 0, tzinfo=UTC)
+    hass = _mock_hass_states({})
+    cfg = dict(base_config)
+    cfg["heat_loss_wk"] = 100.0
+    cfg["room_tau_hours"] = 90.0  # [M-11] > 60h global building+slab time constant
+    cfg["dead_time_hours"] = 2.0
+    thermostat = PwmFloorHeatingThermostat(hass, cfg)
+    assert thermostat._slab_tau == 90.0
+    assert abs(thermostat._effective_thermal_capacity_kwh_k() - 9.0) < 1e-6
+
+    thermostat._cur_temp = 20.0
+    thermostat._filtered_temp = 20.0
+    thermostat._outdoor_temp = 10.0
+    thermostat._effective_heat_loss = 100.0
+    thermostat._effective_dead_time = 2.0
+    thermostat._temp_derivative = 0.0
+    thermostat._derivative_smooth = 0.0
+    thermostat._observer_last_update = t0
+
+    # Fresh 3.0 kWh pulse at t0: over 1.5*theta = 3.0h, only 2.0/3.0 = 2.0 kWh is released by t + theta (2.0h)
+    thermostat._slab_energy_pulses = [(t0, 3.0)]
+    thermostat._update_trajectory_projection(t0 + timedelta(minutes=1))
+
+    e_horizon = thermostat._compute_slab_energy_over_horizon(t0 + timedelta(minutes=1), 2.0)
+    assert abs(e_horizon - 2.0) < 0.05
+    e_ext = 1.0 * 2.0  # 100 W/K * 10 K = 1.0 kW * 2.0 h = 2.0 kWh
+    expected_proj = 20.0 + (e_horizon - e_ext) / 9.0
+    assert abs(thermostat._temp_projected - expected_proj) < 1e-4
+
+    # During open window, residual_power_w is None (unmeasured ventilation loss) rather than 0.0
+    thermostat._window_open = True
+    thermostat._update_trajectory_projection(t0 + timedelta(minutes=2))
+    assert thermostat._residual_power_w is None
+
+
+def test_physical_window_sensor_marks_last_window_open_ts(base_config):
+    """[v0.5.1] Physical window_sensor opening records _last_window_open_ts so Mode A rejects contaminated 24h windows."""
+
+    t0 = datetime(2026, 12, 4, 9, 0, 0, tzinfo=UTC)
+    hass = _mock_hass_states({"binary_sensor.salon_window": ("on", {})})
+    cfg = dict(base_config)
+    cfg["window_detection"] = True
+    cfg["window_sensor"] = "binary_sensor.salon_window"
+    thermostat = PwmFloorHeatingThermostat(hass, cfg)
+    assert thermostat._last_window_open_ts is None
+
+    thermostat._check_window_open_state(t0)
+    assert thermostat._window_open is True
+    assert thermostat._last_window_open_ts == t0
+
