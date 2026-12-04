@@ -383,9 +383,9 @@ def test_zero_impact_restart_persistence_store_roundtrip(base_config):
         with patch("homeassistant.util.dt.utcnow", return_value=t_reboot):
             await t2._async_restore_persisted_store()
 
-            # 1. Slab in-transit energy restored with 10 min downtime accurately subtracted (40 min age / 180 min)
+            # 1. Slab in-transit energy restored with 10 min downtime accurately subtracted (40 min age < 60 min delay -> 100% in transit)
             assert len(t2._slab_energy_pulses) == 1
-            assert 1.5 <= t2._slab_energy_in_transit_kwh <= 1.6
+            assert t2._slab_energy_in_transit_kwh == 2.0
 
             # 2. Outdoor history & weather forecast curve restored
             assert len(t2._outdoor_history_24h) == 3
@@ -817,8 +817,12 @@ def test_heat_balance_projection_and_power_sensors(base_config):
     thermostat._derivative_smooth = 0.2
     thermostat._observer_last_update = t0
 
-    # Active slab pulse: 4.5 kWh injected 0.75h ago over transit_horizon = 1.5 * 1.5 = 2.25h
-    # Remaining E_slab = 4.5 * (1 - 0.75 / 2.25) = 3.0 kWh; P_slab = (4.5 / 2.25) * 1000 = 2000 W
+    # Before delay (0.5*theta = 45m): pulse is still traveling through concrete -> P_slab == 0 W
+    thermostat._slab_energy_pulses = [(t0 - timedelta(minutes=20), 4.5)]
+    assert thermostat._compute_slab_power_w(t0) == 0.0
+
+    # Active slab pulse after delay: 4.5 kWh injected 45m ago over [0.5*theta=0.75h, 1.5*theta=2.25h] (span 1.5h)
+    # P_slab = (4.5 / 1.5) * 1000 = 3000 W
     thermostat._slab_energy_pulses = [(t0 - timedelta(minutes=45), 4.5)]
     thermostat._update_trajectory_projection(t0 + timedelta(minutes=1))
 
@@ -826,7 +830,7 @@ def test_heat_balance_projection_and_power_sensors(base_config):
     assert abs(c_eff - 1.5) < 1e-6
 
     # P_ext = 100 * (19.0 - 9.0) = 1000 W; E_ext = 1.0 kW * 1.5h = 1.5 kWh
-    assert abs(thermostat._slab_power_w - 2000.0) < 10.0
+    assert abs(thermostat._slab_power_w - 3000.0) < 10.0
     assert abs(thermostat._heat_loss_power_w - 1000.0) < 10.0
 
     # T_proj = T_filtered + (E_slab - E_ext) / C_eff (monotonic, no derivative fade plateau)
@@ -918,12 +922,13 @@ def test_projection_aligns_e_slab_with_theta_horizon_and_none_residual_on_airing
     thermostat._derivative_smooth = 0.0
     thermostat._observer_last_update = t0
 
-    # Fresh 3.0 kWh pulse at t0: over 1.5*theta = 3.0h, only 2.0/3.0 = 2.0 kWh is released by t + theta (2.0h)
+    # Fresh 3.0 kWh pulse at t0: delayed by 0.5*theta = 1.0h, then released over [1.0h, 3.0h] (span 2.0h)
+    # By t + theta (2.0h), 1.0h / 2.0h = 50% -> 1.5 kWh is released
     thermostat._slab_energy_pulses = [(t0, 3.0)]
     thermostat._update_trajectory_projection(t0 + timedelta(minutes=1))
 
     e_horizon = thermostat._compute_slab_energy_over_horizon(t0 + timedelta(minutes=1), 2.0)
-    assert abs(e_horizon - 2.0) < 0.05
+    assert abs(e_horizon - 1.525) < 0.05
     e_ext = 1.0 * 2.0  # 100 W/K * 10 K = 1.0 kW * 2.0 h = 2.0 kWh
     expected_proj = 20.0 + (e_horizon - e_ext) / 9.0
     assert abs(thermostat._temp_projected - expected_proj) < 1e-4

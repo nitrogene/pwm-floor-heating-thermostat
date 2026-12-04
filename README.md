@@ -69,16 +69,19 @@ Instead of varying supply temperature or running a blind midnight-reset quota, *
 #### Zero-Impact Home Assistant Restart Persistence
 All time-stamped model state is persisted in Home Assistant's `Store` (`.storage/pwm_floor_heating.<unique_id>`) and flushed on `EVENT_HOMEASSISTANT_STOP`: Danfoss FSM locks (`30 min` ON / `15 min` OFF), timestamped slab energy-in-transit pulses (`E_transit`), rolling 24h `outdoor_sensor` history, cached hourly weather curve, Kalata observer state, and open-window / post-airing recovery windows (`_window_recovery_until`). Elapsed downtime is accurately subtracted on boot.
 
-#### Companion Diagnostic Sensors (`v0.4.0`)
+#### Companion Diagnostic Sensors (`v0.5.x`)
 | Sensor Key | Unit / Type | Description |
 | :--- | :--- | :--- |
-| `temp_projected_ahead` | °C | Projected room temperature at $t + \theta_{\text{eff}}$ |
+| `temp_projected_ahead` | °C | Projected room temperature at $t + \theta_{\text{eff}}$ via heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$ |
 | `temp_derivative_hourly` | °C/h | Smoothed Kalata hourly temperature slope |
 | `model_error` / `model_error_rms` | °C | Live prediction error and 24h passive-cooling RMS |
 | `forecast_energy_need_24h_kwh` | kWh | Rolling 24h integral of the demand curve $P_{\text{need}}(t)$ |
 | `slab_energy_in_transit_kwh` | kWh | Thermal energy currently propagating through the slab ($E_{\text{transit}}$) |
+| `slab_power_w` | W | Instantaneous thermal power currently released by the slab ($P_{\text{slab}}$) |
+| `heat_loss_power_w` | W | Instantaneous envelope heat loss ($P_{\text{ext}}$) |
+| `residual_power_w` | W | Unexplained thermal power ($P_{\text{residual}} = C_{\text{eff}} \cdot dT/dt - (P_{\text{slab}} - P_{\text{ext}})$) |
 | `planned_heating_hours` | h | Remaining compressor runtime required over the active horizon |
-| `heat_loss_measured_wk` | W/K | Empirically measured heat loss $H$ (Mode A night cooling) |
+| `heat_loss_measured_wk` | W/K | Empirically measured heat loss $H$ (Mode A 24h energy balance) |
 | `fsm_state` | enum | Compressor state (`idle`, `running_min_lock`, `running_normal`, `waiting_min_off`) |
 | `next_transition_time` | timestamp | Predicted next turn-on or turn-off timestamp |
 | `decision` | enum | Translated decision reason (`off_peak_precharge`, `off_peak_deferred`, `energy_balance_satisfied`, `anticipated_drop`, etc.) |
@@ -101,7 +104,6 @@ All time-stamped model state is persisted in Home Assistant's `Store` (`.storage
   - Minimum ON cycle: 30 minutes (ensures complete oil return).
   - Minimum OFF cycle: 15 minutes (ensures refrigerant pressure equalization).
   - Daily cycle budget limit (e.g. maximum 6 cycles/day).
-- 💧 **Hydronic Water Circuit Feedback**: Optional `floor_temp_sensor` monitoring the loop return water temperature for DTU 65.14 max floor temperature cutoffs (28°C) and freeze protection.
 - ⚡ **Dynamic Off-Peak (*Heures Creuses*) Scheduling**: Prioritizes running long charging cycles when electricity is cheapest (Linky TIC / dynamic sensor integration).
 - 👻 **Shadow Mode / Digital Twin (Dry-Run)**: Run in parallel with an existing legacy thermostat without actuating physical relays to compare theoretical decisions against real curves before live switchover.
 - 🔍 **AI Auto-Tuning & Telemetry**: Exposes model error e_model, trajectory projections, energy quota, passive cooling rates, and FSM diagnostics for automated calibration via AI agents or analytics.
@@ -200,9 +202,9 @@ climate:
     max_temp: 26.0
 ```
 
-### 2. Hydronic Floor Heating with Water Return Sensor
+### 2. Hydronic Floor Heating (Manifold / Wax Actuators)
 
-For hydronic systems with a temperature probe clamped to the floor loop return pipe:
+For hydronic manifold systems with wax actuators:
 
 ```yaml
 climate:
@@ -212,11 +214,6 @@ climate:
     target_sensor: sensor.kitchen_ambient_temperature
     outdoor_sensor: sensor.outdoor_temperature
     off_peak_sensor: binary_sensor.off_peak_electricity_tariff
-    
-    # Hydronic loop temperature monitoring
-    floor_temp_sensor: sensor.kitchen_water_return_temperature # Loop return probe
-    max_floor_temp: 27.5                                       # Hard cutoff (DTU 65.14 standard)
-    min_floor_temp: 14.0                                       # Slab freeze protection
     
     # Shorter cycles adapted for manifold wax actuators
     min_cycle_duration: "00:15:00"

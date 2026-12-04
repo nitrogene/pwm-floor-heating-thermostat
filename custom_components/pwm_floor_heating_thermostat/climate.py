@@ -1499,16 +1499,24 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._slab_energy_in_transit_kwh = self._compute_slab_energy_in_transit(now_utc)
         self._slab_power_w = self._compute_slab_power_w(now_utc)
 
+    def _slab_pulse_window_hours(self) -> tuple[float, float, float]:
+        """Return (delay_h, transit_horizon_h, release_span_h) for slab pulse diffusion."""
+        theta = max(0.5, self._effective_dead_time)
+        delay_h = 0.5 * theta
+        transit_horizon_h = max(0.75, 1.5 * theta)
+        release_span_h = max(0.25, transit_horizon_h - delay_h)
+        return delay_h, transit_horizon_h, release_span_h
+
     def _compute_slab_energy_in_transit(self, now_utc: datetime) -> float:
-        """Compute thermal energy (kWh) still propagating through the slab over 1.5 * effective_dead_time."""
-        transit_horizon_h = max(0.75, 1.5 * max(0.5, self._effective_dead_time))
+        """Compute thermal energy (kWh) still propagating through the slab over [0.5*theta, 1.5*theta]."""
+        delay_h, transit_horizon_h, release_span_h = self._slab_pulse_window_hours()
         total_kwh = 0.0
         for ts, pulse_kwh in self._slab_energy_pulses:
             age_h = (now_utc - ts).total_seconds() / 3600.0
-            if age_h < 0.0:
+            if age_h < delay_h:
                 total_kwh += pulse_kwh
             elif age_h < transit_horizon_h:
-                remaining_frac = 1.0 - (age_h / transit_horizon_h)
+                remaining_frac = (transit_horizon_h - age_h) / release_span_h
                 total_kwh += pulse_kwh * remaining_frac
         return round(max(0.0, total_kwh), 3)
 
@@ -1516,24 +1524,25 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         """Compute slab thermal energy (kWh) released between now and now + horizon_h."""
         if horizon_h <= 0.0:
             return 0.0
-        transit_horizon_h = max(0.75, 1.5 * max(0.5, self._effective_dead_time))
+        delay_h, transit_horizon_h, release_span_h = self._slab_pulse_window_hours()
         total_kwh = 0.0
         for ts, pulse_kwh in self._slab_energy_pulses:
             age_h = (now_utc - ts).total_seconds() / 3600.0
-            start_h = max(0.0, age_h)
-            end_h = min(transit_horizon_h, max(0.0, age_h) + horizon_h)
+            base_age = max(0.0, age_h)
+            start_h = max(delay_h, base_age)
+            end_h = min(transit_horizon_h, base_age + horizon_h)
             if end_h > start_h:
-                total_kwh += pulse_kwh * ((end_h - start_h) / transit_horizon_h)
+                total_kwh += pulse_kwh * ((end_h - start_h) / release_span_h)
         return round(max(0.0, total_kwh), 3)
 
     def _compute_slab_power_w(self, now_utc: datetime) -> float:
         """Compute instantaneous thermal power (W) currently released by active slab pulses."""
-        transit_horizon_h = max(0.75, 1.5 * max(0.5, self._effective_dead_time))
+        delay_h, transit_horizon_h, release_span_h = self._slab_pulse_window_hours()
         total_kw = 0.0
         for ts, pulse_kwh in self._slab_energy_pulses:
             age_h = (now_utc - ts).total_seconds() / 3600.0
-            if 0.0 <= age_h < transit_horizon_h:
-                total_kw += pulse_kwh / transit_horizon_h
+            if delay_h <= age_h < transit_horizon_h:
+                total_kw += pulse_kwh / release_span_h
         return round(max(0.0, total_kw * 1000.0), 1)
 
     def _effective_thermal_capacity_kwh_k(self) -> float:

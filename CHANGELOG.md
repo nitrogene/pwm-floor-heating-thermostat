@@ -7,12 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.5.1] - 2026-12-04
 
 ### Added
 - **Global Zone Time Constant (`room_tau_hours`, `M-11`)**: Renamed `slab_tau_hours` to `room_tau_hours` (*Global Zone Thermal Time Constant (slab + building, hours)*) in `ConfigFlow`, `OptionsFlow`, and EN/FR translations, widened its allowed range from `60.0 h` to `120.0 h` for high-inertia / well-insulated buildings, and preserved `slab_tau_hours` as a backward-compatible configuration alias.
 
 ### Fixed
+- **Delayed Slab Power Release (`[0.5 * theta, 1.5 * theta]`)**: `_compute_slab_power_w()`, `_compute_slab_energy_in_transit()`, and `_compute_slab_energy_over_horizon()` now share `_slab_pulse_window_hours()` so slab pulses wait `0.5 * effective_dead_time` before releasing heat into the room, eliminating negative `residual_power_w` spikes at compressor startup while conserving 100% of pulse energy.
 - **Horizon-Aligned `E_slab` in `temp_projected_ahead`**: Added `_compute_slab_energy_over_horizon()` so `_update_trajectory_projection()` only integrates the fraction of active slab pulses released between `t` and `t + effective_dead_time`, matching `E_ext` on the same horizon.
 - **Physical `window_sensor` Mode A Guard**: `_check_window_open_state()` now updates `_last_window_open_ts` when a physical `window_sensor` reports `"on"`, ensuring Mode A rejects 24h calibration windows contaminated by manual airing.
 - **Airings & Telemetry Polish**: Set `residual_power_w` to `None` (instead of `0.0`) during open-window / post-airing recovery, removed unreachable dead code in `_update_trajectory_projection()`, and displayed `_effective_dead_time` (instead of configured `_dead_time`) in `_decision_reason` messages.
