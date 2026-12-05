@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/github/license/nitrogene/pwm-floor-heating-thermostat)](https://github.com/nitrogene/pwm-floor-heating-thermostat/blob/main/LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/release/nitrogene/pwm-floor-heating-thermostat?logo=github&logoColor=white)](https://github.com/nitrogene/pwm-floor-heating-thermostat/releases)
 
-A predictive, thermodynamic underfloor heating thermostat for Home Assistant, engineered specifically for high thermal inertia heavy slabs (*chape liquide / dalle béton*) and on/off (TOR / *Tout-Ou-Rien*) heating devices: geothermal heat pumps, hydronic manifolds with water return sensors, electrothermal wax actuators, and pellet boilers.
+A predictive, thermodynamic underfloor heating thermostat for Home Assistant, engineered specifically for high thermal inertia heavy slabs (*chape liquide / dalle béton*) and on/off (TOR / *Tout-Ou-Rien*) heating devices: geothermal heat pumps, hydronic manifolds with electrothermal wax actuators, and pellet boilers.
 
 ---
 
@@ -23,11 +23,7 @@ This integration is purpose-built to solve the acute regulation challenges of **
 * Designed for 5 to 8 cm screeds (*chape fluide anhydrite, chape ciment, dalle béton armé*).
 * Characterized by a **pure dead time of 2 to 3 hours** (theta) before heat reaches the room surface, and a **thermal dissipation time constant of 12 to 20 hours** (tau).
 
-### 3. Hydronic Underfloor Systems with Water Return Sensors
-* Loop return temperature sensor directly measures the core slab thermal state with near-zero dead time.
-* Hard limit anti-overshoot protection enforcing European standard **DTU 65.14 barefoot comfort limit (28°C max)**.
-
-### 4. Hydronic Manifolds with Electrothermal Wax Actuators
+### 3. Hydronic Manifolds with Electrothermal Wax Actuators
 * 230V or 24V Normally Closed (NC) / Normally Open (NO) thermal actuators on distribution manifolds.
 * These actuators feature a slow wax-expansion response (3 to 5 minutes to fully open/close), which naturally pairs with this thermostat's slow-cycle PWM modulation (1 to 3 hours PWM periods).
 
@@ -52,9 +48,9 @@ Traditional hydronic heating systems rely on a **Heating Curve (*Loi d'eau*)**, 
 2. **Phase Lag & The Morning Cold Dip**: When a winter night freeze occurs at 04:00 AM, a reactive heating curve responds at 04:00 AM. But with a theta = 2.25 h dead time, heat only emerges into the living space around 06:30 or 07:00 AM—resulting in the infamous morning temperature drop.
 3. **Blindness to Tariff Opportunities**: A heating curve forces heating whenever outdoor temperature is cold, regardless of peak electricity pricing.
 
-### The Solution: Unified Predictive Energy-Balance Engine (v0.4.0)
-Instead of varying supply temperature or running a blind midnight-reset quota, **`pwm_floor_heating_thermostat` computes a rolling 24-hour thermal demand curve** and tracks energy already propagating through the slab ($E_{\text{transit}}$):
-> `P_need(t) = H_eff * f_wind * max(0, T_target - T_ext(t))` [kW]
+### The Solution: Unified Predictive Energy-Balance Engine (`v0.6.0`)
+Instead of varying supply temperature or running a blind midnight-reset quota, **`pwm_floor_heating_thermostat` computes a rolling 24-hour thermal demand curve**, models slab heat diffusion via a **2nd-order gamma kernel**, and projects future room temperature using a pure heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$:
+> `P_need(t) = H_eff * max(0, T_target - T_ext(t))` [kW]
 > `E_net = max(0, ∫ P_need(t) dt - C_eff * (T_cur - T_target) - E_transit)` [kWh]
 
 #### 3-Tier Demand Curve Fallback Cascade (Mandatory `weather_entity` + `outdoor_sensor`)
@@ -69,7 +65,32 @@ Instead of varying supply temperature or running a blind midnight-reset quota, *
 #### Zero-Impact Home Assistant Restart Persistence
 All time-stamped model state is persisted in Home Assistant's `Store` (`.storage/pwm_floor_heating.<unique_id>`) and flushed on `EVENT_HOMEASSISTANT_STOP`: Danfoss FSM locks (`30 min` ON / `15 min` OFF), timestamped slab energy-in-transit pulses (`E_transit`), rolling 24h `outdoor_sensor` history, cached hourly weather curve, Kalata observer state, and open-window / post-airing recovery windows (`_window_recovery_until`). Elapsed downtime is accurately subtracted on boot.
 
-#### Companion Diagnostic Sensors (`v0.5.x`)
+#### Thermodynamic Model Parameters & Calculated Quantities (`v0.6.0`)
+
+##### 1. Input Parameters (Configured per Zone)
+| Parameter | Unit | Role | Typical Values / Source |
+| :--- | :---: | :--- | :--- |
+| `power_watts` ($P_{\text{comp}}$) | **W** | Useful thermal power delivered to the slab when the compressor is running | Heat pump thermal output ($\text{elec} \times \text{COP}$) / loop share |
+| `heat_loss_wk` ($H_0$) | **W/K** | Baseline envelope heat-loss coefficient toward outdoors | Initial reference (refined automatically by Mode A/B) |
+| `thermal_capacity_kwh_k` ($C_{\text{eff}}$) | **kWh/K** | Decoupled zone thermal capacity (slab + walls + air), independent of $H_{\text{eff}}$ | e.g. `~8.5 kWh/K` (living room), `~3.5 kWh/K` (bedroom), `~2.5 kWh/K` (office) |
+| `dead_time_hours` ($\theta_0$) | **h** | Initial slab transport dead-time delay | e.g. `1.5–2.25 h` (refined automatically by Mode B) |
+
+##### 2. Calculated & Auto-Calibrated Quantities
+| Quantity | Unit | Role | Formula |
+| :--- | :---: | :--- | :--- |
+| $H_{\text{eff}}$ (`effective_heat_loss_wk`) | **W/K** | Active heat-loss coefficient used across the model | Mode A 24h balance: $\frac{(E_{\text{inj}} - C_{\text{eff}} \cdot \Delta T_{\text{room}}) \times 1000}{\Delta t \cdot \overline{\Delta T}}$ |
+| $\theta_{\text{eff}}$ (`effective_dead_time_hours`) | **h** | Measured slab transport dead time to slope inflection | Measured at `dT/dt >= +0.05 °C/h` after $\ge 2\,\theta$ rest, clamped to $\pm 25\%$ of $\theta_0$ |
+| $\tau_{\text{diff}}$ | **h** | Slab diffusion time constant (gamma order-2 kernel) | $\tau_{\text{diff}} = 0.7 \cdot \theta_{\text{eff}}$ (initial transport delay $t_0 = 0.3 \cdot \theta_{\text{eff}}$) |
+| $P_{\text{slab}}(t)$ (`slab_power_w`) | **W** | Smoothed instantaneous thermal power released by the slab | $\sum_{\text{pulses}} E_i \cdot \frac{u_i}{\tau_{\text{diff}}^2} e^{-u_i/\tau_{\text{diff}}} \times 1000$ ($u_i = \text{age}_i - t_0 \ge 0$) |
+| $P_{\text{ext}}(t)$ (`heat_loss_power_w`) | **W** | Instantaneous envelope heat loss toward outdoors | $H_{\text{eff}} \cdot \max(0,\; T_{\text{filtered}} - T_{\text{ext}})$ |
+| $P_{\text{residual}}(t)$ (`residual_power_w`) | **W** | Unmodeled gains / deviations (solar, cooking, occupants…) | $(C_{\text{eff}} \cdot \frac{dT}{dt} \cdot 1000) - (P_{\text{slab}}(t) - P_{\text{ext}}(t))$ |
+| $E_{\text{slab}}(t \to t+\theta_{\text{eff}})$ | **kWh** | Slab energy released over the prediction horizon $\theta_{\text{eff}}$ | Exact analytical CDF integral of $P_{\text{slab}}$ over $[t,\, t+\theta_{\text{eff}}]$ |
+| $E_{\text{ext}}(t \to t+\theta_{\text{eff}})$ | **kWh** | Outdoor heat loss over the prediction horizon $\theta_{\text{eff}}$ | $\frac{P_{\text{ext}}(t)}{1000} \cdot \theta_{\text{eff}}$ |
+| $T_{\text{proj}}(t)$ (`temp_projected_ahead`) | **°C** | Projected room temperature at $t + \theta_{\text{eff}}$ | $T_{\text{filtered}}(t) + \frac{E_{\text{slab}}(t \to t+\theta_{\text{eff}}) - E_{\text{ext}}(t \to t+\theta_{\text{eff}})}{C_{\text{eff}}}$ |
+| $T_{\text{pred\_now}}(t)$ (`temp_predicted_for_now`) | **°C** | Lagged prediction made at $t - \theta_{\text{eff}}$ for now | Interpolated $T_{\text{proj}}(t - \theta_{\text{eff}})$ |
+| `model_error` | **°C** | Live prediction error | $T_{\text{measured}}(t) - T_{\text{pred\_now}}(t)$ |
+
+#### Companion Diagnostic Sensors (`v0.6.0`)
 | Sensor Key | Unit / Type | Description |
 | :--- | :--- | :--- |
 | `temp_projected_ahead` | °C | Projected room temperature at $t + \theta_{\text{eff}}$ via heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$ |
@@ -246,7 +267,7 @@ climate:
     
     heat_loss_wk: 60.0
     power_watts: 6500.0
-    room_tau_hours: 15.0
+    thermal_capacity_kwh_k: 4.0
     dead_time_hours: 2.25
     
     # Open Window / Rapid Ventilation Detection

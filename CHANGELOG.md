@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.1] - 2026-12-05
+
+### Changed
+- **Documentation & PyPI Metadata Sync**: Synchronized `pyproject.toml` to `0.6.1`, added Python 3.13 classifier, added the complete Thermodynamic Model Parameters & Calculated Quantities table to `README.md`, and removed obsolete `floor_temp_sensor` / `wind_factor` / `room_tau_hours` references.
+
+---
+
 ## [0.6.0] - 2026-12-05
 
 ### Changed

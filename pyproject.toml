@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pwm_floor_heating_thermostat"
-version = "0.4.1"
+version = "0.6.1"
 description = "A predictive, thermodynamic underfloor heating thermostat for Home Assistant"
 readme = "README.md"
 authors = [{ name = "Nitrogene" }]
@@ -15,6 +15,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Home Automation",
 ]
 
