@@ -47,11 +47,10 @@ from .const import (
     CONF_POST_AIRING_RECOVERY_MINUTES,
     CONF_POST_AIRING_RECOVERY_TOLERANCE,
     CONF_POWER_WATTS,
-    CONF_ROOM_TIME_CONSTANT,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
-    CONF_SLAB_TIME_CONSTANT,
     CONF_TARGET_SENSOR,
+    CONF_THERMAL_CAPACITY,
     CONF_THERMAL_RUNAWAY_DERIVATIVE,
     CONF_WEATHER_ENTITY,
     CONF_WINDOW_DETECTION,
@@ -79,8 +78,8 @@ from .const import (
     DEFAULT_POWER_WATTS,
     DEFAULT_RULE_B_MIN_THRESHOLD,
     DEFAULT_SENSOR_STALE_TIMEOUT_MINUTES,
-    DEFAULT_SLAB_TAU_HOURS,
     DEFAULT_TARGET_TEMP,
+    DEFAULT_THERMAL_CAPACITY_KWH_K,
     DEFAULT_THERMAL_RUNAWAY_DERIVATIVE,
     DEFAULT_WINDOW_DETECTION,
     DOMAIN,
@@ -194,12 +193,14 @@ class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Required(CONF_ROOM_TIME_CONSTANT, default=DEFAULT_SLAB_TAU_HOURS): selector.NumberSelector(
+                vol.Required(
+                    CONF_THERMAL_CAPACITY, default=DEFAULT_THERMAL_CAPACITY_KWH_K
+                ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
-                        min=1.0,
-                        max=120.0,
-                        step=0.5,
-                        unit_of_measurement="h",
+                        min=0.5,
+                        max=30.0,
+                        step=0.1,
+                        unit_of_measurement="kWh/K",
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
@@ -482,19 +483,14 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                     )
                 ),
                 vol.Required(
-                    CONF_ROOM_TIME_CONSTANT,
-                    default=float(
-                        curr.get(
-                            CONF_ROOM_TIME_CONSTANT,
-                            curr.get(CONF_SLAB_TIME_CONSTANT, DEFAULT_SLAB_TAU_HOURS),
-                        )
-                    ),
+                    CONF_THERMAL_CAPACITY,
+                    default=float(curr.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
-                        min=1.0,
-                        max=120.0,
-                        step=0.5,
-                        unit_of_measurement="h",
+                        min=0.5,
+                        max=30.0,
+                        step=0.1,
+                        unit_of_measurement="kWh/K",
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),

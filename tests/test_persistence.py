@@ -17,8 +17,8 @@ from custom_components.pwm_floor_heating_thermostat.const import (
     CONF_HEATER,
     CONF_OUTDOOR_SENSOR,
     CONF_POWER_WATTS,
-    CONF_SLAB_TIME_CONSTANT,
     CONF_TARGET_SENSOR,
+    CONF_THERMAL_CAPACITY,
 )
 
 
@@ -33,7 +33,7 @@ def _make_thermostat(hass: MagicMock, unique_id: str = "pwm_persist_test") -> Pw
         CONF_HEAT_LOSS: 15.0,
         CONF_POWER_WATTS: 6500.0,
         CONF_DEAD_TIME: 2.25,
-        CONF_SLAB_TIME_CONSTANT: 15.0,
+        CONF_THERMAL_CAPACITY: 15.0,
         CONF_DRY_RUN: True,
     }
     thermostat = PwmFloorHeatingThermostat(hass, config)

@@ -112,12 +112,11 @@ from .const import (
     CONF_POST_AIRING_RECOVERY_MINUTES,
     CONF_POST_AIRING_RECOVERY_TOLERANCE,
     CONF_POWER_WATTS,
-    CONF_ROOM_TIME_CONSTANT,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
-    CONF_SLAB_TIME_CONSTANT,
     CONF_STAGGER_DELAY,
     CONF_TARGET_SENSOR,
+    CONF_THERMAL_CAPACITY,
     CONF_THERMAL_RUNAWAY_DERIVATIVE,
     CONF_WEATHER_ENTITY,
     CONF_WINDOW_DETECTION,
@@ -170,9 +169,9 @@ from .const import (
     DEFAULT_POWER_WATTS,
     DEFAULT_RULE_B_MIN_THRESHOLD,
     DEFAULT_SENSOR_STALE_TIMEOUT_MINUTES,
-    DEFAULT_SLAB_TAU_HOURS,
     DEFAULT_STAGGER_DELAY,
     DEFAULT_TARGET_TEMP,
+    DEFAULT_THERMAL_CAPACITY_KWH_K,
     DEFAULT_THERMAL_RUNAWAY_DERIVATIVE,
     DEFAULT_WINDOW_DETECTION,
     DEFAULT_WINDOW_DROP_THRESHOLD,
@@ -226,8 +225,9 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
         vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
         vol.Optional(CONF_HEAT_LOSS, default=DEFAULT_HEAT_LOSS): vol.Coerce(float),
         vol.Optional(CONF_POWER_WATTS, default=DEFAULT_POWER_WATTS): vol.Coerce(float),
-        vol.Optional(CONF_ROOM_TIME_CONSTANT): vol.Coerce(float),
-        vol.Optional(CONF_SLAB_TIME_CONSTANT, default=DEFAULT_SLAB_TAU_HOURS): vol.Coerce(float),
+        vol.Optional(
+            CONF_THERMAL_CAPACITY, default=DEFAULT_THERMAL_CAPACITY_KWH_K
+        ): vol.Coerce(float),
         vol.Optional(CONF_DEAD_TIME, default=DEFAULT_DEAD_TIME_HOURS): vol.Coerce(float),
         vol.Optional(CONF_MIN_CYCLE_DURATION, default=DEFAULT_MIN_CYCLE): cv.time_period,
         vol.Optional(CONF_MIN_OFF_CYCLE_DURATION, default=DEFAULT_MIN_OFF): cv.time_period,
@@ -423,11 +423,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         # Thermodynamic model parameters
         self._heat_loss = float(config.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS))
         self._power_watts = float(config.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS))
-        self._slab_tau = float(
-            config.get(
-                CONF_ROOM_TIME_CONSTANT,
-                config.get(CONF_SLAB_TIME_CONSTANT, DEFAULT_SLAB_TAU_HOURS),
-            )
+        self._thermal_capacity_kwh_k = float(
+            config.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)
         )
         self._dead_time = float(config.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS))
 
@@ -1482,8 +1479,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
     def _record_slab_energy_pulse(self, now_utc: datetime) -> None:
         """Record incremental thermal energy injected while compressor is active and prune expired pulses."""
-        transit_horizon_h = max(0.75, 1.5 * max(0.5, self._effective_dead_time))
-        cutoff = now_utc - timedelta(hours=transit_horizon_h)
+        _, _, prune_horizon_h = self._slab_pulse_window_hours()
+        cutoff = now_utc - timedelta(hours=prune_horizon_h)
         self._slab_energy_pulses = [(t, e) for t, e in self._slab_energy_pulses if t >= cutoff]
 
         if self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]:
@@ -1502,23 +1499,32 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._slab_power_w = self._compute_slab_power_w(now_utc)
 
     def _slab_pulse_window_hours(self) -> tuple[float, float, float]:
-        """Return (delay_h, transit_horizon_h, release_span_h) for slab pulse diffusion."""
+        """Return (delay_h, tau_diff_h, prune_horizon_h) for the 2nd-order gamma slab kernel."""
         theta = max(0.5, self._effective_dead_time)
-        delay_h = 0.5 * theta
-        transit_horizon_h = max(0.75, 1.5 * theta)
-        release_span_h = max(0.25, transit_horizon_h - delay_h)
-        return delay_h, transit_horizon_h, release_span_h
+        delay_h = 0.3 * theta
+        tau_diff_h = 0.7 * theta
+        prune_horizon_h = delay_h + 7.0 * tau_diff_h
+        return delay_h, tau_diff_h, prune_horizon_h
+
+    @staticmethod
+    def _slab_gamma_cdf(age_h: float, delay_h: float, tau_diff_h: float) -> float:
+        """Cumulative fraction of pulse energy released up to age_h for gamma order-2 kernel."""
+        u = age_h - delay_h
+        if u <= 0.0:
+            return 0.0
+        x = u / tau_diff_h
+        return 1.0 - (1.0 + x) * math.exp(-x)
 
     def _compute_slab_energy_in_transit(self, now_utc: datetime) -> float:
-        """Compute thermal energy (kWh) still propagating through the slab over [0.5*theta, 1.5*theta]."""
-        delay_h, transit_horizon_h, release_span_h = self._slab_pulse_window_hours()
+        """Compute thermal energy (kWh) still propagating through the slab under gamma diffusion."""
+        delay_h, tau_diff_h, prune_horizon_h = self._slab_pulse_window_hours()
         total_kwh = 0.0
         for ts, pulse_kwh in self._slab_energy_pulses:
             age_h = (now_utc - ts).total_seconds() / 3600.0
             if age_h < delay_h:
                 total_kwh += pulse_kwh
-            elif age_h < transit_horizon_h:
-                remaining_frac = (transit_horizon_h - age_h) / release_span_h
+            elif age_h < prune_horizon_h:
+                remaining_frac = 1.0 - self._slab_gamma_cdf(age_h, delay_h, tau_diff_h)
                 total_kwh += pulse_kwh * remaining_frac
         return round(max(0.0, total_kwh), 3)
 
@@ -1526,33 +1532,34 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         """Compute slab thermal energy (kWh) released between now and now + horizon_h."""
         if horizon_h <= 0.0:
             return 0.0
-        delay_h, transit_horizon_h, release_span_h = self._slab_pulse_window_hours()
+        delay_h, tau_diff_h, prune_horizon_h = self._slab_pulse_window_hours()
         total_kwh = 0.0
         for ts, pulse_kwh in self._slab_energy_pulses:
             age_h = (now_utc - ts).total_seconds() / 3600.0
+            if age_h >= prune_horizon_h:
+                continue
             base_age = max(0.0, age_h)
-            start_h = max(delay_h, base_age)
-            end_h = min(transit_horizon_h, base_age + horizon_h)
-            if end_h > start_h:
-                total_kwh += pulse_kwh * ((end_h - start_h) / release_span_h)
+            cdf_start = self._slab_gamma_cdf(base_age, delay_h, tau_diff_h)
+            cdf_end = self._slab_gamma_cdf(base_age + horizon_h, delay_h, tau_diff_h)
+            if cdf_end > cdf_start:
+                total_kwh += pulse_kwh * (cdf_end - cdf_start)
         return round(max(0.0, total_kwh), 3)
 
     def _compute_slab_power_w(self, now_utc: datetime) -> float:
         """Compute instantaneous thermal power (W) currently released by active slab pulses."""
-        delay_h, transit_horizon_h, release_span_h = self._slab_pulse_window_hours()
+        delay_h, tau_diff_h, prune_horizon_h = self._slab_pulse_window_hours()
         total_kw = 0.0
         for ts, pulse_kwh in self._slab_energy_pulses:
             age_h = (now_utc - ts).total_seconds() / 3600.0
-            if delay_h <= age_h < transit_horizon_h:
-                total_kw += pulse_kwh / release_span_h
+            if delay_h < age_h < prune_horizon_h:
+                u = age_h - delay_h
+                kernel_per_h = (u / (tau_diff_h ** 2)) * math.exp(-u / tau_diff_h)
+                total_kw += pulse_kwh * kernel_per_h
         return round(max(0.0, total_kw * 1000.0), 1)
 
     def _effective_thermal_capacity_kwh_k(self) -> float:
-        """Return effective room+slab thermal capacity C_eff in kWh/K."""
-        return max(
-            MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K,
-            (self._effective_heat_loss * self._slab_tau) / 1000.0,
-        )
+        """Return decoupled effective room+slab thermal capacity C_eff in kWh/K."""
+        return max(MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K, self._thermal_capacity_kwh_k)
 
     async def _async_build_hourly_demand_curve(self, now_utc: datetime) -> tuple[list[float], str]:
         """Build 24h hourly thermal demand curve (kW per hour) using strict 3-tier fallback cascade."""

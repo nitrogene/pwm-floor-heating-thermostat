@@ -18,8 +18,8 @@ from custom_components.pwm_floor_heating_thermostat.const import (
     CONF_OUTDOOR_SENSOR,
     CONF_PEAK_MAX_RUN_DURATION,
     CONF_POWER_WATTS,
-    CONF_SLAB_TIME_CONSTANT,
     CONF_TARGET_SENSOR,
+    CONF_THERMAL_CAPACITY,
     FSM_IDLE,
     FSM_RUNNING_MIN_LOCK,
     FSM_RUNNING_NORMAL,
@@ -37,7 +37,7 @@ def reconciliation_config():
         CONF_HEATER: "switch.real_compressor",
         CONF_HEAT_LOSS: 15.0,
         CONF_POWER_WATTS: 3000.0,
-        CONF_SLAB_TIME_CONSTANT: 15.0,
+        CONF_THERMAL_CAPACITY: 15.0,
         CONF_DEAD_TIME: 2.0,
         CONF_DRY_RUN: False,
     }

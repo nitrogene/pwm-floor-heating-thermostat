@@ -26,8 +26,8 @@ from custom_components.pwm_floor_heating_thermostat.const import (
     CONF_OFF_PEAK_START_ENTITY,
     CONF_OUTDOOR_SENSOR,
     CONF_POWER_WATTS,
-    CONF_SLAB_TIME_CONSTANT,
     CONF_TARGET_SENSOR,
+    CONF_THERMAL_CAPACITY,
     CONF_WEATHER_ENTITY,
     DECISION_ANTICIPATED_DROP,
     DECISION_ENERGY_BALANCE_SATISFIED,
@@ -60,7 +60,7 @@ def base_config():
         CONF_HEATER: "switch.compresseur_chambre",
         CONF_HEAT_LOSS: 8.5,
         CONF_POWER_WATTS: 3250.0,
-        CONF_SLAB_TIME_CONSTANT: 15.0,
+        CONF_THERMAL_CAPACITY: 0.5,
         CONF_DEAD_TIME: 2.0,
         CONF_DRY_RUN: True,
     }
@@ -383,9 +383,9 @@ def test_zero_impact_restart_persistence_store_roundtrip(base_config):
         with patch("homeassistant.util.dt.utcnow", return_value=t_reboot):
             await t2._async_restore_persisted_store()
 
-            # 1. Slab in-transit energy restored with 10 min downtime accurately subtracted (40 min age < 60 min delay -> 100% in transit)
+            # 1. Slab in-transit energy restored with 10 min downtime accurately subtracted (40 min age, gamma delay 36 min)
             assert len(t2._slab_energy_pulses) == 1
-            assert t2._slab_energy_in_transit_kwh == 2.0
+            assert 1.99 <= t2._slab_energy_in_transit_kwh <= 2.0
 
             # 2. Outdoor history & weather forecast curve restored
             assert len(t2._outdoor_history_24h) == 3
@@ -805,7 +805,7 @@ def test_heat_balance_projection_and_power_sensors(base_config):
     hass = _mock_hass_states({})
     cfg = dict(base_config)
     cfg["heat_loss_wk"] = 100.0
-    cfg["slab_tau_hours"] = 15.0
+    cfg["thermal_capacity_kwh_k"] = 1.5
     cfg["dead_time_hours"] = 1.5
     thermostat = PwmFloorHeatingThermostat(hass, cfg)
     thermostat._cur_temp = 19.0
@@ -817,24 +817,25 @@ def test_heat_balance_projection_and_power_sensors(base_config):
     thermostat._derivative_smooth = 0.2
     thermostat._observer_last_update = t0
 
-    # Before delay (0.5*theta = 45m): pulse is still traveling through concrete -> P_slab == 0 W
+    # Before delay (0.3*theta = 27m): pulse is still traveling through concrete -> P_slab == 0 W
     thermostat._slab_energy_pulses = [(t0 - timedelta(minutes=20), 4.5)]
     assert thermostat._compute_slab_power_w(t0) == 0.0
 
-    # Active slab pulse after delay: 4.5 kWh injected 45m ago over [0.5*theta=0.75h, 1.5*theta=2.25h] (span 1.5h)
-    # P_slab = (4.5 / 1.5) * 1000 = 3000 W
+    # Active slab pulse after delay: 4.5 kWh injected 45m ago under gamma order-2 kernel (tau_diff = 0.7*theta = 1.05h)
     thermostat._slab_energy_pulses = [(t0 - timedelta(minutes=45), 4.5)]
     thermostat._update_trajectory_projection(t0 + timedelta(minutes=1))
 
-    c_eff = thermostat._effective_thermal_capacity_kwh_k()  # (100 * 15) / 1000 = 1.5 kWh/K
+    c_eff = thermostat._effective_thermal_capacity_kwh_k()
     assert abs(c_eff - 1.5) < 1e-6
 
-    # P_ext = 100 * (19.0 - 9.0) = 1000 W; E_ext = 1.0 kW * 1.5h = 1.5 kWh
-    assert abs(thermostat._slab_power_w - 3000.0) < 10.0
+    # P_ext = 100 * (19.0 - 9.0) = 1000 W; P_slab follows smooth gamma kernel (~956 W)
+    expected_p_slab = thermostat._compute_slab_power_w(t0 + timedelta(minutes=1))
+    assert 900.0 <= expected_p_slab <= 1050.0
+    assert abs(thermostat._slab_power_w - expected_p_slab) < 1e-6
     assert abs(thermostat._heat_loss_power_w - 1000.0) < 10.0
 
     # T_proj = T_filtered + (E_slab - E_ext) / C_eff (monotonic, no derivative fade plateau)
-    expected_e_slab = thermostat._compute_slab_energy_in_transit(t0 + timedelta(minutes=1))
+    expected_e_slab = thermostat._compute_slab_energy_over_horizon(t0 + timedelta(minutes=1), 1.5)
     expected_e_ext = (thermostat._heat_loss_power_w / 1000.0) * 1.5
     expected_t_proj = thermostat._filtered_temp + (expected_e_slab - expected_e_ext) / c_eff
     assert abs(thermostat._temp_projected - expected_t_proj) < 1e-4
@@ -907,10 +908,10 @@ def test_projection_aligns_e_slab_with_theta_horizon_and_none_residual_on_airing
     hass = _mock_hass_states({})
     cfg = dict(base_config)
     cfg["heat_loss_wk"] = 100.0
-    cfg["room_tau_hours"] = 90.0  # [M-11] > 60h global building+slab time constant
+    cfg["thermal_capacity_kwh_k"] = 9.0  # Decoupled directly in kWh/K
     cfg["dead_time_hours"] = 2.0
     thermostat = PwmFloorHeatingThermostat(hass, cfg)
-    assert thermostat._slab_tau == 90.0
+    assert thermostat._thermal_capacity_kwh_k == 9.0
     assert abs(thermostat._effective_thermal_capacity_kwh_k() - 9.0) < 1e-6
 
     thermostat._cur_temp = 20.0
@@ -922,13 +923,13 @@ def test_projection_aligns_e_slab_with_theta_horizon_and_none_residual_on_airing
     thermostat._derivative_smooth = 0.0
     thermostat._observer_last_update = t0
 
-    # Fresh 3.0 kWh pulse at t0: delayed by 0.5*theta = 1.0h, then released over [1.0h, 3.0h] (span 2.0h)
-    # By t + theta (2.0h), 1.0h / 2.0h = 50% -> 1.5 kWh is released
+    # Fresh 3.0 kWh pulse at t0: gamma order-2 kernel (delay 0.6h, tau_diff 1.4h)
+    # By t + theta (2.0h), ~26-27% (~0.81 kWh) is released while the rest diffuses smoothly over ~3*theta
     thermostat._slab_energy_pulses = [(t0, 3.0)]
     thermostat._update_trajectory_projection(t0 + timedelta(minutes=1))
 
     e_horizon = thermostat._compute_slab_energy_over_horizon(t0 + timedelta(minutes=1), 2.0)
-    assert abs(e_horizon - 1.525) < 0.05
+    assert 0.75 <= e_horizon <= 0.90
     e_ext = 1.0 * 2.0  # 100 W/K * 10 K = 1.0 kW * 2.0 h = 2.0 kWh
     expected_proj = 20.0 + (e_horizon - e_ext) / 9.0
     assert abs(thermostat._temp_projected - expected_proj) < 1e-4

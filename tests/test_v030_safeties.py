@@ -27,8 +27,8 @@ from custom_components.pwm_floor_heating_thermostat.const import (
     CONF_OUTDOOR_SENSOR,
     CONF_POWER_WATTS,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
-    CONF_SLAB_TIME_CONSTANT,
     CONF_TARGET_SENSOR,
+    CONF_THERMAL_CAPACITY,
     CONF_THERMAL_RUNAWAY_DERIVATIVE,
     FSM_RUNNING_NORMAL,
 )
@@ -44,7 +44,7 @@ def base_config():
         CONF_HEATER: "switch.heater",
         CONF_HEAT_LOSS: 15.0,
         CONF_POWER_WATTS: 3000.0,
-        CONF_SLAB_TIME_CONSTANT: 15.0,
+        CONF_THERMAL_CAPACITY: 15.0,
         CONF_DEAD_TIME: 2.0,
         CONF_DRY_RUN: True,
         CONF_SENSOR_STALE_TIMEOUT_MINUTES: 90,

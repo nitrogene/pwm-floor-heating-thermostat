@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.0] - 2026-12-05
+
+### Changed
+- **Decoupled Thermal Capacity (`thermal_capacity_kwh_k`)**: Replaced `room_tau_hours` / `slab_tau_hours` with a direct, decoupled `thermal_capacity_kwh_k` ($C_{\text{eff}}$ in kWh/K, range `0.5–30.0`, default `4.0`) independent of $H_{\text{eff}}$, preventing small well-insulated rooms from collapsing to tiny $C_{\text{eff}}$ values.
+- **2nd-Order Gamma Diffusive Slab Kernel (`P_slab` & `E_slab`)**: Replaced the rectangular `[0.5*theta, 1.5*theta]` slab pulse boxcar with a smooth 2nd-order gamma impulse response ($t_0 = 0.3\,\theta_{\text{eff}}$, $\tau_{\text{diff}} = 0.7\,\theta_{\text{eff}}$, $k(u) = \frac{u}{\tau_{\text{diff}}^2} e^{-u/\tau_{\text{diff}}}$), eliminating trapezoidal steps on `P_slab` while conserving 100% of pulse energy.
+
+---
+
 ## [0.5.2] - 2026-12-04
 
 ### Added

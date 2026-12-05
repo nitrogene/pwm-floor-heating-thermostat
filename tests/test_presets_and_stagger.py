@@ -175,8 +175,8 @@ def test_shared_inter_zone_cooldown_in_hass_data():
         CONF_HEATER,
         CONF_OUTDOOR_SENSOR,
         CONF_POWER_WATTS,
-        CONF_SLAB_TIME_CONSTANT,
         CONF_TARGET_SENSOR,
+        CONF_THERMAL_CAPACITY,
         FSM_IDLE,
         FSM_RUNNING_MIN_LOCK,
     )
@@ -195,7 +195,7 @@ def test_shared_inter_zone_cooldown_in_hass_data():
                 CONF_OUTDOOR_SENSOR: "sensor.temp_out",
                 CONF_POWER_WATTS: 1500,
                 CONF_HEAT_LOSS: 100.0,
-                CONF_SLAB_TIME_CONSTANT: 4.0,
+                CONF_THERMAL_CAPACITY: 4.0,
                 CONF_DEAD_TIME: 1.0,
                 CONF_DRY_RUN: True,
             }

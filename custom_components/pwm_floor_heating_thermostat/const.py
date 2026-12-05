@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-INTEGRATION_VERSION = "0.5.2"
+INTEGRATION_VERSION = "0.6.0"
 
 
 def get_integration_version() -> str:
@@ -31,8 +31,7 @@ CONF_OBSERVED_HEATER = "observed_heater"
 # Thermodynamic model physical parameters
 CONF_HEAT_LOSS = "heat_loss_wk"          # Overall room heat loss coefficient (W/K)
 CONF_POWER_WATTS = "power_watts"        # Heat pump thermal output power (W)
-CONF_ROOM_TIME_CONSTANT = "room_tau_hours"  # Global zone thermal time constant (slab + building, hours)
-CONF_SLAB_TIME_CONSTANT = "slab_tau_hours"  # Legacy alias for backward compatibility
+CONF_THERMAL_CAPACITY = "thermal_capacity_kwh_k"  # Decoupled zone thermal capacity C_eff (kWh/K)
 CONF_DEAD_TIME = "dead_time_hours"      # Pure slab transport dead time (hours)
 CONF_AUTO_CALIBRATE_HEAT_LOSS = "auto_calibrate_heat_loss"  # Mode B soft self-adaptation of heat loss
 DEFAULT_AUTO_CALIBRATE_HEAT_LOSS = False
@@ -114,7 +113,7 @@ DEFAULT_DRY_RUN = False
 
 DEFAULT_HEAT_LOSS = 60.0               # ~60 W/K for an average living room
 DEFAULT_POWER_WATTS = 6500.0           # 2x Danfoss M26DX compressors (~6.5 kW th)
-DEFAULT_SLAB_TAU_HOURS = 15.0          # ~15 hours slab inertia
+DEFAULT_THERMAL_CAPACITY_KWH_K = 4.0   # ~4.0 kWh/K effective room+slab thermal capacity
 DEFAULT_DEAD_TIME_HOURS = 2.25         # ~2h15 slab dead time
 
 DEFAULT_MIN_CYCLE = timedelta(minutes=30)
