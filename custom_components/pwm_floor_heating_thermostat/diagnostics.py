@@ -66,6 +66,11 @@ async def async_get_config_entry_diagnostics(
             "model_error": getattr(thermostat, "_model_error", None),
             "heat_loss_factor_wk": getattr(thermostat, "_heat_loss", None),
             "effective_heat_loss_wk": getattr(thermostat, "_effective_heat_loss", None),
+            "thermal_capacity_kwh_k": (
+                thermostat._effective_thermal_capacity_kwh_k()
+                if hasattr(thermostat, "_effective_thermal_capacity_kwh_k")
+                else getattr(thermostat, "_thermal_capacity_kwh_k", None)
+            ),
             "auto_calibrate_heat_loss": getattr(thermostat, "_auto_calibrate_heat_loss", None),
             "heat_loss_confidence_samples": getattr(thermostat, "_heat_loss_confidence_samples", None),
             "compressor_power_watts": getattr(thermostat, "_power_watts", None),

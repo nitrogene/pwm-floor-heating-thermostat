@@ -1142,6 +1142,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             "rule_b_min_threshold": self._rule_b_min_threshold,
             "heat_loss_factor_wk": self._heat_loss,
             ATTR_EFFECTIVE_HEAT_LOSS_WK: self._effective_heat_loss,
+            "thermal_capacity_kwh_k": self._effective_thermal_capacity_kwh_k(),
             "auto_calibrate_heat_loss": self._auto_calibrate_heat_loss,
             ATTR_HEAT_LOSS_CONFIDENCE_SAMPLES: self._heat_loss_confidence_samples,
             "compressor_power_watts": self._power_watts,
@@ -1797,11 +1798,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
         # Pure heat-balance projection at t + theta: H(t) = Slab(t) - Ext(t)
         c_eff = self._effective_thermal_capacity_kwh_k()
-        e_slab_kwh = (
-            self._compute_slab_energy_over_horizon(now, self._effective_dead_time)
-            if self._slab_energy_pulses
-            else self._slab_energy_in_transit_kwh
-        )
+        e_slab_kwh = self._compute_slab_energy_over_horizon(now, self._effective_dead_time)
         p_slab_w = self._compute_slab_power_w(now)
         self._slab_power_w = p_slab_w
 

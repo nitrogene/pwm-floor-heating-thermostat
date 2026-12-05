@@ -673,20 +673,21 @@ def test_temp_projected_includes_slab_energy_in_transit_when_cooling(base_config
     thermostat._derivative_smooth = -0.04
     thermostat._observer_last_update = t0 - timedelta(minutes=5)
 
-    # Without E_transit: T_filtered - E_ext / C_eff
-    thermostat._slab_energy_in_transit_kwh = 0.0
+    # Without slab pulses: T_filtered - E_ext / C_eff
+    thermostat._slab_energy_pulses = []
     thermostat._update_trajectory_projection(t0)
     proj_without = thermostat._temp_projected
 
-    # With 2.0 kWh in transit: lifts T_projected by exactly 2.0 / C_eff
-    thermostat._slab_energy_in_transit_kwh = 2.0
+    # With active 2.0 kWh pulse in slab: lifts T_projected by E_slab(t -> t+theta) / C_eff
+    thermostat._slab_energy_pulses = [(t0 - timedelta(minutes=30), 2.0)]
     thermostat._observer_last_update = t0
     thermostat._update_trajectory_projection(t0 + timedelta(minutes=1))
     proj_with = thermostat._temp_projected
 
     c_eff = thermostat._effective_thermal_capacity_kwh_k()
+    e_horizon = thermostat._compute_slab_energy_over_horizon(t0 + timedelta(minutes=1), 2.0)
     assert proj_with > proj_without
-    assert abs((proj_with - proj_without) - (2.0 / c_eff)) < 0.05
+    assert abs((proj_with - proj_without) - (e_horizon / c_eff)) < 0.05
 
 
 def test_dead_time_calibration_requires_relaxed_slab_rest(base_config):

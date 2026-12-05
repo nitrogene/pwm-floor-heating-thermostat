@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.6.2] - 2026-12-05
+
+### Fixed
+- **Horizon-Consistent `E_slab` Fallback**: Removed the stale `_slab_energy_in_transit_kwh` fallback in `_update_trajectory_projection()` so `e_slab_kwh` always uses `_compute_slab_energy_over_horizon(now, effective_dead_time)` (returning `0.0` when no pulses are active).
+- **Thermal Capacity Traceability**: Exposed `thermal_capacity_kwh_k` in `climate` `extra_state_attributes` and `diagnostics.py`.
+
+---
+
 ## [0.6.1] - 2026-12-05
 
 ### Changed
