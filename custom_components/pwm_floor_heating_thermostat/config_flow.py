@@ -52,7 +52,6 @@ from .const import (
     CONF_RC2_A,
     CONF_RC2_B,
     CONF_RC2_K_EXT,
-    CONF_RC2_LOOKAHEAD_HOURS,
     CONF_RC2_P_CHAUFFE,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
@@ -163,23 +162,6 @@ def _build_rc2_schema(defaults_src: dict[str, Any]) -> vol.Schema:
                     max=1.0,
                     step=0.0001,
                     unit_of_measurement="h⁻¹",
-                    mode=selector.NumberSelectorMode.BOX,
-                )
-            ),
-            vol.Required(
-                CONF_RC2_LOOKAHEAD_HOURS,
-                default=float(
-                    defaults_src.get(
-                        CONF_RC2_LOOKAHEAD_HOURS,
-                        defaults_src.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS),
-                    )
-                ),
-            ): selector.NumberSelector(
-                selector.NumberSelectorConfig(
-                    min=0.5,
-                    max=8.0,
-                    step=0.25,
-                    unit_of_measurement="h",
                     mode=selector.NumberSelectorMode.BOX,
                 )
             ),

@@ -217,7 +217,6 @@ def test_config_flow_two_step_for_rc2_and_one_step_for_gamma() -> None:
         CONF_RC2_A,
         CONF_RC2_B,
         CONF_RC2_K_EXT,
-        CONF_RC2_LOOKAHEAD_HOURS,
         CONF_RC2_P_CHAUFFE,
         CONF_SHADOW_MODELS,
         CONF_TARGET_SENSOR,
@@ -262,7 +261,6 @@ def test_config_flow_two_step_for_rc2_and_one_step_for_gamma() -> None:
                 CONF_RC2_A: 0.064,
                 CONF_RC2_B: 0.077,
                 CONF_RC2_K_EXT: 0.026,
-                CONF_RC2_LOOKAHEAD_HOURS: 2.25,
             }
         )
         assert res3["type"] == "create_entry"

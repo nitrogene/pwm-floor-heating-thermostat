@@ -123,7 +123,6 @@ from .const import (
     CONF_RC2_A,
     CONF_RC2_B,
     CONF_RC2_K_EXT,
-    CONF_RC2_LOOKAHEAD_HOURS,
     CONF_RC2_P_CHAUFFE,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
@@ -686,7 +685,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                     a=float(config[CONF_RC2_A]),
                     b=float(config[CONF_RC2_B]),
                     k_ext=float(config[CONF_RC2_K_EXT]),
-                    lookahead_hours=float(config.get(CONF_RC2_LOOKAHEAD_HOURS, self._dead_time)),
+                    lookahead_hours=self._dead_time,
                     power_watts=self._power_watts,
                     heat_loss_wk=self._heat_loss,
                 )
@@ -694,7 +693,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 power_watts=self._power_watts,
                 heat_loss_wk=self._heat_loss,
                 thermal_capacity_kwh_k=self._thermal_capacity_kwh_k,
-                dead_time_hours=float(config.get(CONF_RC2_LOOKAHEAD_HOURS, self._dead_time)),
+                dead_time_hours=self._dead_time,
             )
         return Gamma1DModel(
             power_watts=self._power_watts,

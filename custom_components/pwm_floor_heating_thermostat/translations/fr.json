@@ -51,8 +51,7 @@
           "rc2_p_chauffe": "Taux de chauffe dalle p_chauffe (°C/h)",
           "rc2_a": "Couplage dalle -> pièce a (h⁻¹)",
           "rc2_b": "Couplage pièce -> dalle b (h⁻¹)",
-          "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)",
-          "rc2_lookahead_hours": "Horizon de projection (heures)"
+          "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)"
         }
       }
     },
@@ -122,8 +121,7 @@
           "rc2_p_chauffe": "Taux de chauffe dalle p_chauffe (°C/h)",
           "rc2_a": "Couplage dalle -> pièce a (h⁻¹)",
           "rc2_b": "Couplage pièce -> dalle b (h⁻¹)",
-          "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)",
-          "rc2_lookahead_hours": "Horizon de projection (heures)"
+          "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)"
         }
       }
     }

@@ -50,8 +50,7 @@
           "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
           "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
           "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
-          "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)",
-          "rc2_lookahead_hours": "Projection Horizon (hours)"
+          "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)"
         }
       }
     },
@@ -121,8 +120,7 @@
           "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
           "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
           "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
-          "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)",
-          "rc2_lookahead_hours": "Projection Horizon (hours)"
+          "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)"
         }
       }
     }
