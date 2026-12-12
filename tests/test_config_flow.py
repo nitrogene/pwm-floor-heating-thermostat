@@ -1,7 +1,7 @@
 """Tests for configuration flow (Config Flow) and options flow (Options Flow)."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import MockConfigEntry
@@ -16,6 +16,9 @@ from custom_components.pwm_floor_heating_thermostat import (
 from custom_components.pwm_floor_heating_thermostat import (
     async_unload_entry as init_async_unload_entry,
 )
+from custom_components.pwm_floor_heating_thermostat import (
+    config_flow as config_flow_mod,
+)
 from custom_components.pwm_floor_heating_thermostat.climate import (
     PwmFloorHeatingThermostat,
 )
@@ -27,15 +30,20 @@ from custom_components.pwm_floor_heating_thermostat.config_flow import (
     PwmFloorHeatingOptionsFlowHandler,
 )
 from custom_components.pwm_floor_heating_thermostat.const import (
+    CONF_ACTIVE_MODEL,
     CONF_DEAD_TIME,
     CONF_DRY_RUN,
     CONF_HEAT_LOSS,
     CONF_HEATER,
     CONF_OUTDOOR_SENSOR,
     CONF_POWER_WATTS,
+    CONF_RC2_P_CHAUFFE,
+    CONF_SHADOW_MODELS,
     CONF_TARGET_SENSOR,
     CONF_THERMAL_CAPACITY,
     DOMAIN,
+    MODEL_GAMMA_1D,
+    MODEL_RC_2NODE,
 )
 
 
@@ -168,14 +176,20 @@ def test_options_flow_shows_form():
         assert isinstance(handler, PwmFloorHeatingOptionsFlowHandler)
 
         result = await handler.async_step_init(user_input=None)
-        assert result["type"] == "form"
+        assert result["type"] == "menu"
         assert result["step_id"] == "init"
+        assert result["menu_options"] == [
+            "model_select",
+            "strategy",
+            "safeties",
+            "wiring",
+        ]
 
     asyncio.run(_test())
 
 
 def test_options_flow_update_settings():
-    """Verify options update (e.g. switching from Shadow Mode to live control)."""
+    """Verify options update across menu categories preserves existing options."""
 
     async def _test():
         entry = MockConfigEntry(
@@ -188,20 +202,114 @@ def test_options_flow_update_settings():
                 CONF_HEAT_LOSS: 40.0,
                 CONF_DRY_RUN: True,
             },
+            options={
+                CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
+                CONF_SHADOW_MODELS: [],
+                CONF_DRY_RUN: True,
+            },
         )
 
         handler = PwmFloorHeatingOptionsFlowHandler(entry)
-        new_options = {
-            CONF_DRY_RUN: False,
+
+        # Update wiring category (dry_run -> False)
+        result_wiring = await handler.async_step_wiring(
+            user_input={CONF_DRY_RUN: False}
+        )
+        assert result_wiring["type"] == "create_entry"
+        assert result_wiring["data"][CONF_DRY_RUN] is False
+        assert result_wiring["data"][CONF_ACTIVE_MODEL] == MODEL_GAMMA_1D
+
+        # Update model_select -> model_params
+        with (
+            patch.object(
+                config_flow_mod.vol,
+                "Schema",
+                side_effect=lambda d: type("S", (), {"schema": d})(),
+            ),
+            patch.object(
+                config_flow_mod.vol,
+                "Optional",
+                side_effect=lambda k, **kw: type("K", (), {"schema": k})(),
+            ),
+            patch.object(
+                config_flow_mod.vol,
+                "Required",
+                side_effect=lambda k, **kw: type("K", (), {"schema": k})(),
+            ),
+        ):
+            result_select = await handler.async_step_model_select(
+                user_input={
+                    CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
+                    CONF_SHADOW_MODELS: [MODEL_RC_2NODE],
+                }
+            )
+            assert result_select["type"] == "form"
+            assert result_select["step_id"] == "model_params"
+
+            schema_keys = {k.schema for k in result_select["data_schema"].schema}
+            assert CONF_HEAT_LOSS in schema_keys
+            assert CONF_RC2_P_CHAUFFE in schema_keys
+            assert "rc2_lookahead_hours" not in schema_keys
+
+        new_model_options = {
             CONF_HEAT_LOSS: 35.0,
             CONF_POWER_WATTS: 6500.0,
             CONF_THERMAL_CAPACITY: 16.0,
             CONF_DEAD_TIME: 2.5,
         }
+        result_params = await handler.async_step_model_params(
+            user_input=new_model_options
+        )
+        assert result_params["type"] == "create_entry"
+        assert result_params["data"][CONF_HEAT_LOSS] == 35.0
+        assert result_params["data"][CONF_SHADOW_MODELS] == [MODEL_RC_2NODE]
+        assert result_params["data"][CONF_DRY_RUN] is True
 
-        result = await handler.async_step_init(user_input=new_options)
-        assert result["type"] == "create_entry"
-        assert result["data"] == new_options
+    asyncio.run(_test())
+
+
+def test_options_flow_model_params_filtering():
+    """Verify model_params hides RC2 fields when rc_2node is not selected."""
+
+    async def _test():
+        entry = MockConfigEntry(
+            entry_id="test_entry_456",
+            title="Chambre Thermostat",
+            data={
+                CONF_NAME: "Chambre Thermostat",
+                CONF_TARGET_SENSOR: "sensor.temp_chambre",
+                CONF_OUTDOOR_SENSOR: "sensor.temp_ext",
+            },
+        )
+        handler = PwmFloorHeatingOptionsFlowHandler(entry)
+        with (
+            patch.object(
+                config_flow_mod.vol,
+                "Schema",
+                side_effect=lambda d: type("S", (), {"schema": d})(),
+            ),
+            patch.object(
+                config_flow_mod.vol,
+                "Optional",
+                side_effect=lambda k, **kw: type("K", (), {"schema": k})(),
+            ),
+            patch.object(
+                config_flow_mod.vol,
+                "Required",
+                side_effect=lambda k, **kw: type("K", (), {"schema": k})(),
+            ),
+        ):
+            result = await handler.async_step_model_select(
+                user_input={
+                    CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
+                    CONF_SHADOW_MODELS: [],
+                }
+            )
+            assert result["type"] == "form"
+            assert result["step_id"] == "model_params"
+            schema_keys = {k.schema for k in result["data_schema"].schema}
+            assert CONF_HEAT_LOSS in schema_keys
+            assert CONF_RC2_P_CHAUFFE not in schema_keys
 
     asyncio.run(_test())
 

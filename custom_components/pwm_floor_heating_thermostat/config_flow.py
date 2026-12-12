@@ -18,6 +18,8 @@ except ImportError:
 from homeassistant.helpers import selector
 
 from .const import (
+    AVAILABLE_THERMAL_MODELS,
+    CONF_ACTIVE_MODEL,
     CONF_AUTO_CALIBRATE_DEAD_TIME,
     CONF_AUTO_CALIBRATE_HEAT_LOSS,
     CONF_AWAY_TEMP,
@@ -47,8 +49,13 @@ from .const import (
     CONF_POST_AIRING_RECOVERY_MINUTES,
     CONF_POST_AIRING_RECOVERY_TOLERANCE,
     CONF_POWER_WATTS,
+    CONF_RC2_A,
+    CONF_RC2_B,
+    CONF_RC2_K_EXT,
+    CONF_RC2_P_CHAUFFE,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
+    CONF_SHADOW_MODELS,
     CONF_TARGET_SENSOR,
     CONF_THERMAL_CAPACITY,
     CONF_THERMAL_RUNAWAY_DERIVATIVE,
@@ -56,6 +63,7 @@ from .const import (
     CONF_WINDOW_DETECTION,
     CONF_WINDOW_DETECTION_SENSOR,
     CONF_WINDOW_SENSOR,
+    DEFAULT_ACTIVE_MODEL,
     DEFAULT_AUTO_CALIBRATE_DEAD_TIME,
     DEFAULT_AUTO_CALIBRATE_HEAT_LOSS,
     DEFAULT_AWAY_TEMP,
@@ -83,9 +91,83 @@ from .const import (
     DEFAULT_THERMAL_RUNAWAY_DERIVATIVE,
     DEFAULT_WINDOW_DETECTION,
     DOMAIN,
+    MODEL_GAMMA_1D,
+    MODEL_RC_2NODE,
 )
+from .models.rc_2node import Rc2NodeModel
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _needs_rc2_step(data: dict[str, Any]) -> bool:
+    """Return True if RC 2-node model is selected as active or shadow."""
+    active = data.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL)
+    shadows = data.get(CONF_SHADOW_MODELS) or []
+    return active == MODEL_RC_2NODE or MODEL_RC_2NODE in shadows
+
+
+def _build_rc2_schema(defaults_src: dict[str, Any]) -> vol.Schema:
+    """Build schema for RC 2-node parameters with physical defaults."""
+    derived = Rc2NodeModel.from_physical_params(
+        power_watts=float(defaults_src.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS)),
+        heat_loss_wk=float(defaults_src.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS)),
+        thermal_capacity_kwh_k=float(
+            defaults_src.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)
+        ),
+        dead_time_hours=float(defaults_src.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS)),
+    )
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_RC2_P_CHAUFFE,
+                default=float(defaults_src.get(CONF_RC2_P_CHAUFFE, round(derived._p_chauffe, 5))),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.05,
+                    max=10.0,
+                    step=0.0001,
+                    unit_of_measurement="°C/h",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_RC2_A,
+                default=float(defaults_src.get(CONF_RC2_A, round(derived._a, 5))),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.005,
+                    max=2.0,
+                    step=0.0001,
+                    unit_of_measurement="h⁻¹",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_RC2_B,
+                default=float(defaults_src.get(CONF_RC2_B, round(derived._b, 5))),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.005,
+                    max=5.0,
+                    step=0.0001,
+                    unit_of_measurement="h⁻¹",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_RC2_K_EXT,
+                default=float(defaults_src.get(CONF_RC2_K_EXT, round(derived._k_ext, 5))),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.001,
+                    max=1.0,
+                    step=0.0001,
+                    unit_of_measurement="h⁻¹",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+        }
+    )
 
 
 class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -121,11 +203,32 @@ class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured()
 
                 title = user_input.get(CONF_NAME, DEFAULT_NAME)
+                if _needs_rc2_step(user_input):
+                    self._pending_data = dict(user_input)
+                    self._pending_title = title
+                    return await self.async_step_rc2_params()
                 return self.async_create_entry(title=title, data=user_input)
 
         data_schema = vol.Schema(
             {
                 vol.Required(CONF_NAME, default=DEFAULT_NAME): selector.TextSelector(),
+                vol.Optional(
+                    CONF_ACTIVE_MODEL, default=DEFAULT_ACTIVE_MODEL
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_THERMAL_MODELS,
+                        translation_key="thermal_model",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(CONF_SHADOW_MODELS, default=[]): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_THERMAL_MODELS,
+                        translation_key="thermal_model",
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.LIST,
+                    )
+                ),
                 vol.Required(CONF_TARGET_SENSOR): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain=["sensor"])
                 ),
@@ -365,6 +468,21 @@ class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_rc2_params(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure RC 2-node thermal model parameters."""
+        pending = getattr(self, "_pending_data", {})
+        title = getattr(self, "_pending_title", DEFAULT_NAME)
+        if user_input is not None:
+            merged = {**pending, **user_input}
+            return self.async_create_entry(title=title, data=merged)
+
+        return self.async_show_form(
+            step_id="rc2_params",
+            data_schema=_build_rc2_schema(pending),
+        )
+
     @staticmethod
     @callback
     def async_get_options_flow(
@@ -394,30 +512,189 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> OptionsFlowResult:
-        """Manage the options."""
+        """Show the 4-category options menu."""
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["model_select", "strategy", "safeties", "wiring"],
+        )
+
+    def _save_merged_options(self, updates: dict[str, Any]) -> OptionsFlowResult:
+        """Merge updated category fields with existing entry options."""
+        merged = {**self.config_entry.options, **updates}
+        return self.async_create_entry(title="", data=merged)
+
+    async def async_step_model_select(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 1 (Step 1/2): Choose active thermal model and passive shadow models."""
+        curr = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            self._pending_model_choice = dict(user_input)
+            return await self.async_step_model_params()
+
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    CONF_ACTIVE_MODEL,
+                    default=curr.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_THERMAL_MODELS,
+                        translation_key="thermal_model",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_SHADOW_MODELS,
+                    default=list(curr.get(CONF_SHADOW_MODELS, [])),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_THERMAL_MODELS,
+                        translation_key="thermal_model",
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.LIST,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="model_select", data_schema=schema)
+
+    async def async_step_model_params(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 1 (Step 2/2): Configure parameters for selected active/shadow models."""
+        curr = {**self.config_entry.data, **self.config_entry.options}
+        choice = getattr(self, "_pending_model_choice", {})
+        if user_input is not None:
+            return self._save_merged_options({**choice, **user_input})
+
+        merged_ctx = {**curr, **choice}
+        active = merged_ctx.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL)
+        shadows = merged_ctx.get(CONF_SHADOW_MODELS) or []
+        use_gamma = active == MODEL_GAMMA_1D or MODEL_GAMMA_1D in shadows
+        use_rc2 = active == MODEL_RC_2NODE or MODEL_RC_2NODE in shadows
+
+        fields: dict[Any, Any] = {
+            vol.Required(
+                CONF_POWER_WATTS,
+                default=float(merged_ctx.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS)),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=500.0,
+                    max=30000.0,
+                    step=10.0,
+                    unit_of_measurement="W",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+        }
+
+        if use_gamma:
+            fields.update(
+                {
+                    vol.Required(
+                        CONF_HEAT_LOSS,
+                        default=float(merged_ctx.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS)),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=1.0,
+                            max=300.0,
+                            step=0.1,
+                            unit_of_measurement="W/K",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_THERMAL_CAPACITY,
+                        default=float(
+                            merged_ctx.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0.5,
+                            max=30.0,
+                            step=0.1,
+                            unit_of_measurement="kWh/K",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_DEAD_TIME,
+                        default=float(merged_ctx.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS)),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0.5,
+                            max=10.0,
+                            step=0.25,
+                            unit_of_measurement="h",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_KALATA_PROCESS_NOISE,
+                        default=float(
+                            merged_ctx.get(CONF_KALATA_PROCESS_NOISE, DEFAULT_KALATA_PROCESS_NOISE)
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0.001,
+                            max=0.100,
+                            step=0.001,
+                            unit_of_measurement="(°C/h)²/h",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_AUTO_CALIBRATE_HEAT_LOSS,
+                        default=bool(
+                            merged_ctx.get(
+                                CONF_AUTO_CALIBRATE_HEAT_LOSS, DEFAULT_AUTO_CALIBRATE_HEAT_LOSS
+                            )
+                        ),
+                    ): selector.BooleanSelector(),
+                    vol.Required(
+                        CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
+                        default=int(
+                            merged_ctx.get(
+                                CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
+                                DEFAULT_HEAT_LOSS_CONFIDENCE_SAMPLES,
+                            )
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=3,
+                            max=100,
+                            step=1,
+                            unit_of_measurement="samples",
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_AUTO_CALIBRATE_DEAD_TIME,
+                        default=bool(
+                            merged_ctx.get(
+                                CONF_AUTO_CALIBRATE_DEAD_TIME, DEFAULT_AUTO_CALIBRATE_DEAD_TIME
+                            )
+                        ),
+                    ): selector.BooleanSelector(),
+                }
+            )
+
+        if use_rc2:
+            fields.update(_build_rc2_schema(merged_ctx).schema)
+
+        return self.async_show_form(step_id="model_params", data_schema=vol.Schema(fields))
+
+    async def async_step_strategy(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 2: Comfort, Off-Peak Tariff, and Open-Window Strategy."""
+        if user_input is not None:
+            return self._save_merged_options(user_input)
 
         curr = {**self.config_entry.data, **self.config_entry.options}
-
-        options_schema = vol.Schema(
+        schema = vol.Schema(
             {
-                vol.Required(
-                    CONF_DRY_RUN,
-                    default=curr.get(CONF_DRY_RUN, DEFAULT_DRY_RUN),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_OBSERVED_HEATER,
-                    description={"suggested_value": curr.get(CONF_OBSERVED_HEATER)},
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["switch", "climate", "input_boolean"])
-                ),
-                vol.Optional(
-                    CONF_HEATER,
-                    description={"suggested_value": curr.get(CONF_HEATER)},
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["switch", "climate", "input_boolean"])
-                ),
                 vol.Optional(
                     CONF_OFF_PEAK_START_ENTITY,
                     description={"suggested_value": curr.get(CONF_OFF_PEAK_START_ENTITY)},
@@ -459,50 +736,97 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                     )
                 ),
                 vol.Required(
-                    CONF_HEAT_LOSS,
-                    default=float(curr.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS)),
+                    CONF_OUTDOOR_PRECHARGE_MAX_TEMP,
+                    default=float(
+                        curr.get(
+                            CONF_OUTDOOR_PRECHARGE_MAX_TEMP,
+                            DEFAULT_OUTDOOR_PRECHARGE_MAX_TEMP,
+                        )
+                    ),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
-                        min=1.0,
-                        max=300.0,
+                        min=5.0,
+                        max=20.0,
+                        step=0.5,
+                        unit_of_measurement="°C",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_COMFORT_TEMP,
+                    default=float(curr.get(CONF_COMFORT_TEMP, DEFAULT_TARGET_TEMP)),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=15.0,
+                        max=25.0,
+                        step=0.5,
+                        unit_of_measurement="°C",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_ECO_TEMP,
+                    default=float(curr.get(CONF_ECO_TEMP, DEFAULT_ECO_TEMP)),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=10.0,
+                        max=22.0,
+                        step=0.5,
+                        unit_of_measurement="°C",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_AWAY_TEMP,
+                    default=float(curr.get(CONF_AWAY_TEMP, DEFAULT_AWAY_TEMP)),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=5.0,
+                        max=18.0,
+                        step=0.5,
+                        unit_of_measurement="°C",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_COMFORT_SAFETY_DEFICIT,
+                    default=float(
+                        curr.get(CONF_COMFORT_SAFETY_DEFICIT, DEFAULT_COMFORT_SAFETY_DEFICIT)
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0.3,
+                        max=2.5,
                         step=0.1,
-                        unit_of_measurement="W/K",
+                        unit_of_measurement="°C",
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
                 vol.Required(
-                    CONF_POWER_WATTS,
-                    default=float(curr.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS)),
+                    CONF_RULE_B_MIN_THRESHOLD,
+                    default=float(
+                        curr.get(CONF_RULE_B_MIN_THRESHOLD, DEFAULT_RULE_B_MIN_THRESHOLD)
+                    ),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
-                        min=500.0,
-                        max=30000.0,
-                        step=10.0,
-                        unit_of_measurement="W",
+                        min=0.10,
+                        max=1.00,
+                        step=0.05,
+                        unit_of_measurement="°C",
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
                 vol.Required(
-                    CONF_THERMAL_CAPACITY,
-                    default=float(curr.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)),
+                    CONF_HARD_OVERSHOOT_MARGIN,
+                    default=float(
+                        curr.get(CONF_HARD_OVERSHOOT_MARGIN, DEFAULT_HARD_OVERSHOOT_MARGIN)
+                    ),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
-                        min=0.5,
-                        max=30.0,
+                        min=0.3,
+                        max=2.5,
                         step=0.1,
-                        unit_of_measurement="kWh/K",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_DEAD_TIME,
-                    default=float(curr.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS)),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.5,
-                        max=10.0,
-                        step=0.25,
-                        unit_of_measurement="h",
+                        unit_of_measurement="°C",
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
@@ -556,235 +880,20 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Required(
-                    CONF_COMFORT_TEMP,
-                    default=float(curr.get(CONF_COMFORT_TEMP, DEFAULT_TARGET_TEMP)),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=15.0,
-                        max=25.0,
-                        step=0.5,
-                        unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_ECO_TEMP,
-                    default=float(curr.get(CONF_ECO_TEMP, DEFAULT_ECO_TEMP)),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=10.0,
-                        max=22.0,
-                        step=0.5,
-                        unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_AWAY_TEMP,
-                    default=float(curr.get(CONF_AWAY_TEMP, DEFAULT_AWAY_TEMP)),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=5.0,
-                        max=18.0,
-                        step=0.5,
-                        unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_AUTO_CALIBRATE_HEAT_LOSS,
-                    default=bool(
-                        curr.get(
-                            CONF_AUTO_CALIBRATE_HEAT_LOSS,
-                            DEFAULT_AUTO_CALIBRATE_HEAT_LOSS,
-                        )
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Required(
-                    CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                    default=int(
-                        curr.get(
-                            CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                            DEFAULT_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=3,
-                        max=100,
-                        step=1,
-                        unit_of_measurement="samples",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_AUTO_CALIBRATE_DEAD_TIME,
-                    default=bool(
-                        curr.get(
-                            CONF_AUTO_CALIBRATE_DEAD_TIME,
-                            DEFAULT_AUTO_CALIBRATE_DEAD_TIME,
-                        )
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_PEAK_MAX_RUN_DURATION,
-                    default=int(
-                        curr.get(CONF_PEAK_MAX_RUN_DURATION, 45)
-                        if isinstance(curr.get(CONF_PEAK_MAX_RUN_DURATION), (int, float))
-                        else 45
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=30,
-                        max=180,
-                        step=5,
-                        unit_of_measurement="min",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_KALATA_PROCESS_NOISE,
-                    default=float(
-                        curr.get(
-                            CONF_KALATA_PROCESS_NOISE,
-                            DEFAULT_KALATA_PROCESS_NOISE,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.001,
-                        max=0.100,
-                        step=0.001,
-                        unit_of_measurement="(°C/h)²/h",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_OUTDOOR_PRECHARGE_MAX_TEMP,
-                    default=float(
-                        curr.get(
-                            CONF_OUTDOOR_PRECHARGE_MAX_TEMP,
-                            DEFAULT_OUTDOOR_PRECHARGE_MAX_TEMP,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=5.0,
-                        max=20.0,
-                        step=0.5,
-                        unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_COMFORT_SAFETY_DEFICIT,
-                    default=float(
-                        curr.get(
-                            CONF_COMFORT_SAFETY_DEFICIT,
-                            DEFAULT_COMFORT_SAFETY_DEFICIT,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.3,
-                        max=2.5,
-                        step=0.1,
-                        unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_RULE_B_MIN_THRESHOLD,
-                    default=float(
-                        curr.get(
-                            CONF_RULE_B_MIN_THRESHOLD,
-                            DEFAULT_RULE_B_MIN_THRESHOLD,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.10,
-                        max=1.00,
-                        step=0.05,
-                        unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_WEATHER_ENTITY,
-                    default=curr.get(CONF_WEATHER_ENTITY, ""),
-                ): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain=["weather"])
-                ),
-                vol.Required(
-                    CONF_SENSOR_STALE_TIMEOUT_MINUTES,
-                    default=int(
-                        curr.get(
-                            CONF_SENSOR_STALE_TIMEOUT_MINUTES,
-                            DEFAULT_SENSOR_STALE_TIMEOUT_MINUTES,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=360,
-                        step=15,
-                        unit_of_measurement="min",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_MAX_CONTINUOUS_RUN_MINUTES,
-                    default=int(
-                        curr.get(
-                            CONF_MAX_CONTINUOUS_RUN_MINUTES,
-                            DEFAULT_MAX_CONTINUOUS_RUN_MINUTES,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=30,
-                        max=240,
-                        step=15,
-                        unit_of_measurement="min",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_THERMAL_RUNAWAY_DERIVATIVE,
-                    default=float(
-                        curr.get(
-                            CONF_THERMAL_RUNAWAY_DERIVATIVE,
-                            DEFAULT_THERMAL_RUNAWAY_DERIVATIVE,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.5,
-                        max=3.0,
-                        step=0.1,
-                        unit_of_measurement="°C/h",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_HARD_OVERSHOOT_MARGIN,
-                    default=float(
-                        curr.get(
-                            CONF_HARD_OVERSHOOT_MARGIN,
-                            DEFAULT_HARD_OVERSHOOT_MARGIN,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.3,
-                        max=2.5,
-                        step=0.1,
-                        unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
+            }
+        )
+        return self.async_show_form(step_id="strategy", data_schema=schema)
+
+    async def async_step_safeties(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 3: Compressor Mechanical Protections & Watchdogs."""
+        if user_input is not None:
+            return self._save_merged_options(user_input)
+
+        curr = {**self.config_entry.data, **self.config_entry.options}
+        schema = vol.Schema(
+            {
                 vol.Optional(
                     CONF_MIN_CYCLE_DURATION,
                     default=int(
@@ -817,14 +926,42 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
+                vol.Optional(
+                    CONF_PEAK_MAX_RUN_DURATION,
+                    default=int(
+                        curr.get(CONF_PEAK_MAX_RUN_DURATION, 45)
+                        if isinstance(curr.get(CONF_PEAK_MAX_RUN_DURATION), (int, float))
+                        else 45
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=30,
+                        max=180,
+                        step=5,
+                        unit_of_measurement="min",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
                 vol.Required(
-                    CONF_MAX_CYCLES_PER_DAY,
+                    CONF_MAX_CONTINUOUS_RUN_MINUTES,
                     default=int(
                         curr.get(
-                            CONF_MAX_CYCLES_PER_DAY,
-                            DEFAULT_MAX_CYCLES,
+                            CONF_MAX_CONTINUOUS_RUN_MINUTES,
+                            DEFAULT_MAX_CONTINUOUS_RUN_MINUTES,
                         )
                     ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=30,
+                        max=240,
+                        step=15,
+                        unit_of_measurement="min",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_MAX_CYCLES_PER_DAY,
+                    default=int(curr.get(CONF_MAX_CYCLES_PER_DAY, DEFAULT_MAX_CYCLES)),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=1,
@@ -834,7 +971,76 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
+                vol.Required(
+                    CONF_THERMAL_RUNAWAY_DERIVATIVE,
+                    default=float(
+                        curr.get(
+                            CONF_THERMAL_RUNAWAY_DERIVATIVE,
+                            DEFAULT_THERMAL_RUNAWAY_DERIVATIVE,
+                        )
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0.5,
+                        max=3.0,
+                        step=0.1,
+                        unit_of_measurement="°C/h",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_SENSOR_STALE_TIMEOUT_MINUTES,
+                    default=int(
+                        curr.get(
+                            CONF_SENSOR_STALE_TIMEOUT_MINUTES,
+                            DEFAULT_SENSOR_STALE_TIMEOUT_MINUTES,
+                        )
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0,
+                        max=360,
+                        step=15,
+                        unit_of_measurement="min",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
             }
         )
+        return self.async_show_form(step_id="safeties", data_schema=schema)
 
-        return self.async_show_form(step_id="init", data_schema=options_schema)
+    async def async_step_wiring(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 4: Sensors, Physical Actuator Wiring & Simulation Mode."""
+        if user_input is not None:
+            return self._save_merged_options(user_input)
+
+        curr = {**self.config_entry.data, **self.config_entry.options}
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_WEATHER_ENTITY,
+                    default=curr.get(CONF_WEATHER_ENTITY, ""),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=["weather"])
+                ),
+                vol.Optional(
+                    CONF_HEATER,
+                    description={"suggested_value": curr.get(CONF_HEATER)},
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=["switch", "climate", "input_boolean"])
+                ),
+                vol.Required(
+                    CONF_DRY_RUN,
+                    default=bool(curr.get(CONF_DRY_RUN, DEFAULT_DRY_RUN)),
+                ): selector.BooleanSelector(),
+                vol.Optional(
+                    CONF_OBSERVED_HEATER,
+                    description={"suggested_value": curr.get(CONF_OBSERVED_HEATER)},
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=["switch", "climate", "input_boolean"])
+                ),
+            }
+        )
+        return self.async_show_form(step_id="wiring", data_schema=schema)

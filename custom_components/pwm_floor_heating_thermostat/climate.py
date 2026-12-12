@@ -55,6 +55,13 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.util import dt as dt_util
 
+from .compressor_fsm import (
+    can_start_compressor,
+    can_stop_compressor,
+    get_inter_zone_cooldown_remaining,
+    reconcile_external_heater_off,
+    reconcile_restored_fsm,
+)
 from .const import (
     ATTR_COUNTERS_DATE,
     ATTR_DEAD_TIME_MEASURED_HOURS,
@@ -82,6 +89,7 @@ from .const import (
     ATTR_WEATHER_OUTAGE_FALLBACK_ACTIVE,
     AUTO_CALIBRATE_MAX_DEVIATION,
     AUTO_CALIBRATE_MIN_SAMPLES,
+    CONF_ACTIVE_MODEL,
     CONF_AUTO_CALIBRATE_DEAD_TIME,
     CONF_AUTO_CALIBRATE_HEAT_LOSS,
     CONF_AWAY_TEMP,
@@ -112,8 +120,13 @@ from .const import (
     CONF_POST_AIRING_RECOVERY_MINUTES,
     CONF_POST_AIRING_RECOVERY_TOLERANCE,
     CONF_POWER_WATTS,
+    CONF_RC2_A,
+    CONF_RC2_B,
+    CONF_RC2_K_EXT,
+    CONF_RC2_P_CHAUFFE,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
+    CONF_SHADOW_MODELS,
     CONF_STAGGER_DELAY,
     CONF_TARGET_SENSOR,
     CONF_THERMAL_CAPACITY,
@@ -126,22 +139,10 @@ from .const import (
     CONF_WINDOW_TIMEOUT,
     DEAD_TIME_MAX_DEVIATION,
     DEAD_TIME_MIN_SAMPLES,
-    DECISION_ANTICIPATED_DROP,
     DECISION_CYCLE_BUDGET_EXHAUSTED,
-    DECISION_EMERGENCY_DEFICIT,
-    DECISION_ENERGY_BALANCE_SATISFIED,
-    DECISION_HARD_OVERSHOOT_CUTOFF,
     DECISION_IDLE,
-    DECISION_MAX_RUN_CAP,
     DECISION_OFF,
-    DECISION_OFF_PEAK_DEFERRED,
-    DECISION_OFF_PEAK_PRECHARGE,
-    DECISION_OVERSHOOT_CUTOFF,
-    DECISION_PEAK_CYCLE_CAP,
-    DECISION_SENSOR_STALE,
-    DECISION_STAGGERED_STARTUP,
-    DECISION_THERMAL_RUNAWAY,
-    DECISION_WINDOW_OPEN,
+    DEFAULT_ACTIVE_MODEL,
     DEFAULT_AUTO_CALIBRATE_DEAD_TIME,
     DEFAULT_AUTO_CALIBRATE_HEAT_LOSS,
     DEFAULT_AWAY_TEMP,
@@ -176,11 +177,8 @@ from .const import (
     DEFAULT_WINDOW_DETECTION,
     DEFAULT_WINDOW_DROP_THRESHOLD,
     DEFAULT_WINDOW_TIMEOUT,
-    DEMAND_CURVE_TIER_KALATA_DERIVATIVE,
-    DEMAND_CURVE_TIER_OUTDOOR_PERSISTENCE,
     DEMAND_CURVE_TIER_WEATHER_API,
     DOMAIN,
-    EMERGENCY_COMFORT_DEFICIT_OVERRIDE,
     FSM_IDLE,
     FSM_RUNNING_MIN_LOCK,
     FSM_RUNNING_NORMAL,
@@ -188,15 +186,27 @@ from .const import (
     HEAT_LOSS_SAMPLE_EMA_WEIGHT,
     INTEGRATION_VERSION,
     MAX_HEAT_LOSS_WK,
-    MAX_RULE_B_THRESHOLD,
     MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K,
     MIN_HEAT_LOSS_RATIO,
     MIN_HEAT_LOSS_WK,
+    MODEL_RC_2NODE,
     MULTI_ZONE_STARTUP_COOLDOWN_SECONDS,
-    PEAK_DIFFUSION_PAUSE_MAX_MINUTES,
     WEATHER_FORECAST_CACHE_TTL_SECONDS,
-    WINDOW_DERIVATIVE_THRESHOLD,
 )
+from .environment import (
+    build_hourly_demand_curve,
+    evaluate_window_open_state,
+    integrate_demand_curve_kwh,
+    update_window_recovery_state,
+)
+from .models import (
+    Gamma1DModel,
+    ModelObservation,
+    ModelSnapshot,
+    Rc2NodeModel,
+    ThermalModelBase,
+)
+from .strategy import StrategyContext, evaluate_heating_strategy
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -428,6 +438,24 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         )
         self._dead_time = float(config.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS))
 
+        # Pluggable thermal model & Shadow observers
+        self._active_model_id: str = str(config.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL))
+        self._rc2_active_model: Rc2NodeModel | None = (
+            self._build_model_instance(MODEL_RC_2NODE, config)  # type: ignore[assignment]
+            if self._active_model_id == MODEL_RC_2NODE
+            else None
+        )
+        shadow_ids = [
+            str(m)
+            for m in (config.get(CONF_SHADOW_MODELS) or [])
+            if str(m) != self._active_model_id
+        ]
+        self._shadow_models: dict[str, ThermalModelBase] = {
+            mid: self._build_model_instance(mid, config)
+            for mid in dict.fromkeys(shadow_ids)
+        }
+        self._shadow_snapshots: dict[str, ModelSnapshot] = {}
+
         # Danfoss compressor safeties
         self._min_cycle_duration = _parse_timedelta(
             config.get(CONF_MIN_CYCLE_DURATION), DEFAULT_MIN_CYCLE, numeric_unit="minutes"
@@ -636,7 +664,63 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             "window_recovery_until": (
                 self._window_recovery_until.isoformat() if self._window_recovery_until else None
             ),
+            "active_model_state": (
+                self._rc2_active_model.dump_state() if self._rc2_active_model is not None else None
+            ),
+            "shadow_models_state": {
+                mid: model.dump_state() for mid, model in self._shadow_models.items()
+            },
         }
+
+    def _build_model_instance(self, model_id: str, config: dict[str, Any]) -> ThermalModelBase:
+        """Instantiate a pluggable thermal model from entry configuration."""
+        if model_id == MODEL_RC_2NODE:
+            has_explicit = all(
+                config.get(k) is not None
+                for k in (CONF_RC2_P_CHAUFFE, CONF_RC2_A, CONF_RC2_B, CONF_RC2_K_EXT)
+            )
+            if has_explicit:
+                return Rc2NodeModel(
+                    p_chauffe=float(config[CONF_RC2_P_CHAUFFE]),
+                    a=float(config[CONF_RC2_A]),
+                    b=float(config[CONF_RC2_B]),
+                    k_ext=float(config[CONF_RC2_K_EXT]),
+                    lookahead_hours=self._dead_time,
+                    power_watts=self._power_watts,
+                    heat_loss_wk=self._heat_loss,
+                )
+            return Rc2NodeModel.from_physical_params(
+                power_watts=self._power_watts,
+                heat_loss_wk=self._heat_loss,
+                thermal_capacity_kwh_k=self._thermal_capacity_kwh_k,
+                dead_time_hours=self._dead_time,
+            )
+        return Gamma1DModel(
+            power_watts=self._power_watts,
+            heat_loss_wk=self._heat_loss,
+            thermal_capacity_kwh_k=self._thermal_capacity_kwh_k,
+            dead_time_hours=self._dead_time,
+            kalata_process_noise=float(config.get(CONF_KALATA_PROCESS_NOISE, DEFAULT_KALATA_PROCESS_NOISE)),
+        )
+
+    def _build_model_observation(self, now: datetime) -> ModelObservation:
+        """Build a standardized ModelObservation from current thermostat state."""
+        heater_on = self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
+        if self._dry_run and self._observed_heater and self.hass is not None:
+            obs_st = self.hass.states.get(self._observed_heater)
+            if obs_st is not None:
+                heater_on = obs_st.state in ("on", "heating")
+        in_rec = self._window_recovery_until is not None and now < self._window_recovery_until
+        out_temp = self._outdoor_temp if not self._outdoor_sensor_stale else None
+        return ModelObservation(
+            now_utc=now,
+            room_temp=self._cur_temp,
+            outdoor_temp=out_temp,
+            heater_active=heater_on,
+            window_open=self._window_open,
+            in_post_airing_recovery=in_rec,
+            outdoor_forecast_hourly=self._weather_forecast_curve or None,
+        )
 
     def _schedule_state_save(self) -> None:
         """Schedule a debounced save of internal model state to disk."""
@@ -756,6 +840,15 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         if self._slab_energy_pulses:
             self._slab_energy_in_transit_kwh = self._compute_slab_energy_in_transit(now)
 
+        if self._rc2_active_model is not None and isinstance(data.get("active_model_state"), dict):
+            self._rc2_active_model.restore_state(data["active_model_state"])
+
+        shadow_states = data.get("shadow_models_state")
+        if isinstance(shadow_states, dict):
+            for mid, smodel in self._shadow_models.items():
+                if isinstance(shadow_states.get(mid), dict):
+                    smodel.restore_state(shadow_states[mid])
+
         today_str = str(dt_util.now().date())
         if data.get("counters_date") == today_str:
             if data.get("cycles_today") is not None:
@@ -807,45 +900,29 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
     def _reconcile_restored_fsm(self, restored_fsm: str, now: datetime) -> None:
         """Safely restore FSM state across restarts/reloads while preserving Danfoss 30-min runtime lock."""
-        if restored_fsm in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]:
-            st_heater = self.hass.states.get(self._heater_entity) if (self.hass and self._heater_entity) else None
-            heater_state = getattr(st_heater, "state", None) if st_heater is not None else None
-            ref_start = self._cycle_start_time or self._last_state_change
-            within_min_lock = (
-                self._cycle_start_time is not None
-                and (now - self._cycle_start_time) < self._min_cycle_duration
-            )
-
-            if heater_state == "on" or (within_min_lock and heater_state != "off"):
-                start_ts = ref_start or now
-                self._cycle_start_time = start_ts
-                self._last_state_change = start_ts
-                if (now - start_ts) < self._min_cycle_duration:
-                    self._fsm_state = FSM_RUNNING_MIN_LOCK
-                else:
-                    self._fsm_state = FSM_RUNNING_NORMAL
-                self._hvac_action = HVACAction.HEATING
-                self._simulated_heater_state = True
-                _LOGGER.info(
-                    "Thermostat %s restored active compressor cycle in %s (started at %s) to preserve Danfoss oil return.",
-                    self.name,
-                    self._fsm_state,
-                    start_ts.isoformat(),
-                )
-            else:
-                self._fsm_state = FSM_WAITING_MIN_OFF
-                self._last_state_change = now
-                self._cycle_start_time = None
-                self._cycle_start_decision_key = None
-                self._hvac_action = HVACAction.IDLE
-                self._simulated_heater_state = False
-                _LOGGER.warning(
-                    "Thermostat %s restored after reboot with heater OFF. "
-                    "Safely transitioned to WAITING_MIN_OFF to enforce Danfoss pressure equalization.",
-                    self.name,
-                )
-        else:
-            self._fsm_state = restored_fsm
+        st_heater = self.hass.states.get(self._heater_entity) if (self.hass and self._heater_entity) else None
+        heater_state = getattr(st_heater, "state", None) if st_heater is not None else None
+        res = reconcile_restored_fsm(
+            restored_fsm=restored_fsm,
+            heater_state=heater_state,
+            cycle_start_time=self._cycle_start_time,
+            last_state_change=self._last_state_change,
+            min_cycle_duration=self._min_cycle_duration,
+            now=now,
+            zone_name=self.name,
+        )
+        self._fsm_state = res["fsm_state"]
+        self._cycle_start_time = res["cycle_start_time"]
+        if res["last_state_change"] is not None:
+            self._last_state_change = res["last_state_change"]
+        if res["clear_decision_key"]:
+            self._cycle_start_decision_key = None
+        if res["heating"] is True:
+            self._hvac_action = HVACAction.HEATING
+            self._simulated_heater_state = True
+        elif res["heating"] is False:
+            self._hvac_action = HVACAction.IDLE
+            self._simulated_heater_state = False
 
     async def async_added_to_hass(self) -> None:
         """Register event listeners and restore previous state."""
@@ -1153,6 +1230,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             ATTR_SLAB_ENERGY_IN_TRANSIT_KWH: round(self._slab_energy_in_transit_kwh, 2),
             ATTR_PLANNED_HEATING_HOURS: round(self._planned_heating_hours, 2),
             ATTR_DEMAND_CURVE_TIER: self._demand_curve_tier,
+            "active_model": self._active_model_id,
+            "shadow_models": list(self._shadow_models.keys()),
             "heating_hours_done_today": round(run_hours, 2),
             "window_detection_active": window_detection_active,
             "window_open_detected": self._window_open,
@@ -1321,38 +1400,24 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         if not force and elapsed_run < 5.0:
             return False
 
-        if elapsed_run < 300.0:
-            # Command rejected by hardware local guard or manual override before 5-min minimum run
-            if self._cycles_today > 0:
-                self._cycles_today -= 1
-            self._cycle_start_time = None
-            self._fsm_state = FSM_IDLE
-            self._hvac_action = HVACAction.IDLE
-            self._simulated_heater_state = False
-            self._schedule_state_save()
-            _LOGGER.warning(
-                "Actuator confirmation failed for %s: %s is OFF %.0fs after turn_on (hardware guard or manual override). "
-                "Reconciled FSM back to IDLE without counting cycle.",
-                self._name,
-                self._heater_entity,
-                elapsed_run,
-            )
-        else:
-            # Heater ran and was turned off externally: record actual runtime and enforce 15-min rest
-            if self._cycle_start_time is not None:
-                self._hours_run_today += elapsed_run / 3600.0
-                self._cycle_start_time = None
-            self._fsm_state = FSM_WAITING_MIN_OFF
-            self._last_state_change = now
-            self._hvac_action = HVACAction.IDLE
-            self._simulated_heater_state = False
-            self._schedule_state_save()
-            _LOGGER.warning(
-                "Heater %s for %s turned OFF externally after %.1f min. Transitioned FSM to WAITING_MIN_OFF.",
-                self._heater_entity,
-                self._name,
-                elapsed_run / 60.0,
-            )
+        res = reconcile_external_heater_off(
+            elapsed_run_sec=elapsed_run,
+            cycles_today=self._cycles_today,
+            hours_run_today=self._hours_run_today,
+            has_cycle_start=self._cycle_start_time is not None,
+            now=now,
+            zone_name=self._name,
+            heater_entity=self._heater_entity,
+        )
+        self._fsm_state = res["fsm_state"]
+        self._cycles_today = res["cycles_today"]
+        self._hours_run_today = res["hours_run_today"]
+        self._cycle_start_time = res["cycle_start_time"]
+        if res["last_state_change"] is not None:
+            self._last_state_change = res["last_state_change"]
+        self._hvac_action = HVACAction.IDLE
+        self._simulated_heater_state = False
+        self._schedule_state_save()
         return True
 
     @callback
@@ -1564,56 +1629,25 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
     async def _async_build_hourly_demand_curve(self, now_utc: datetime) -> tuple[list[float], str]:
         """Build 24h hourly thermal demand curve (kW per hour) using strict 3-tier fallback cascade."""
-        # Tier 1: Hourly weather API forecast
         forecast_curve = await self._async_get_weather_hourly_forecast(now_utc)
-        if forecast_curve:
-            temps = [val for _, val in forecast_curve]
-            while len(temps) < 24:
-                temps.append(temps[-1])
-            temps = temps[:24]
-            self._forecast_outdoor_temp_24h = round(sum(temps) / len(temps), 2)
-            self._weather_outage_fallback_active = False
-            curve_kw = [
-                (self._effective_heat_loss * max(0.0, self._target_temp - t_ext)) / 1000.0
-                for t_ext in temps
-            ]
-            return curve_kw, DEMAND_CURVE_TIER_WEATHER_API
-
-        # Tier 2: Local 24h persistence / rolling average from outdoor_sensor
-        self._weather_outage_fallback_active = True
-        if self._outdoor_temp is not None and not self._outdoor_sensor_stale:
-            if len(self._outdoor_history_24h) >= 3:
-                hist_temps = [v for _, v in self._outdoor_history_24h]
-                shift = self._outdoor_temp - hist_temps[-1]
-                temps = [hist_temps[i % len(hist_temps)] + (shift * 0.5) for i in range(24)]
-            else:
-                temps = [float(self._outdoor_temp)] * 24
-            self._forecast_outdoor_temp_24h = round(sum(temps) / len(temps), 2)
-            curve_kw = [
-                (self._effective_heat_loss * max(0.0, self._target_temp - t_ext)) / 1000.0
-                for t_ext in temps
-            ]
-            return curve_kw, DEMAND_CURVE_TIER_OUTDOOR_PERSISTENCE
-
-        # Tier 3: Degraded fallback using observed Kalata passive cooling derivative dT/dt
-        self._forecast_outdoor_temp_24h = None
-        c_eff = self._effective_thermal_capacity_kwh_k()
-        cooling_rate = max(0.0, -self._derivative_smooth) if self._derivative_smooth is not None else 0.0
-        p_kw = c_eff * cooling_rate
-        return [p_kw] * 24, DEMAND_CURVE_TIER_KALATA_DERIVATIVE
+        curve_kw, tier, avg_ext, outage_active = build_hourly_demand_curve(
+            target_temp=self._target_temp,
+            effective_heat_loss_wk=self._effective_heat_loss,
+            effective_capacity_kwh_k=self._effective_thermal_capacity_kwh_k(),
+            forecast_curve=forecast_curve,
+            outdoor_temp=self._outdoor_temp,
+            outdoor_sensor_stale=self._outdoor_sensor_stale,
+            outdoor_history_24h=self._outdoor_history_24h,
+            derivative_smooth=self._derivative_smooth,
+        )
+        self._forecast_outdoor_temp_24h = avg_ext
+        self._weather_outage_fallback_active = outage_active
+        return curve_kw, tier
 
     @staticmethod
     def _integrate_demand_curve_kwh(curve_kw: list[float], hours: float) -> float:
         """Integrate hourly power demand curve (kW) over a fractional horizon in hours."""
-        if not curve_kw or hours <= 0.0:
-            return 0.0
-        capped_h = min(float(len(curve_kw)), hours)
-        whole = int(capped_h)
-        frac = capped_h - whole
-        total = sum(curve_kw[:whole])
-        if frac > 0.0 and whole < len(curve_kw):
-            total += curve_kw[whole] * frac
-        return total
+        return integrate_demand_curve_kwh(curve_kw, hours)
 
     @property
     def _total_heating_hours_today(self) -> float:
@@ -1631,81 +1665,51 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             if st_w and st_w.state not in ["unknown", "unavailable"]:
                 window_detection_active = st_w.state == "on"
 
-        if not window_detection_active:
-            self._window_open = False
-            self._window_open_time = None
-            return
-
+        phys_state: str | None = None
         if self._window_sensor:
             st_ws = self.hass.states.get(self._window_sensor)
             if st_ws and st_ws.state not in ["unknown", "unavailable"]:
-                self._window_open = st_ws.state == "on"
-                if self._window_open:
-                    self._last_window_open_ts = now_utc
-                    if self._window_open_time is None:
-                        self._window_open_time = now_utc
-                else:
-                    self._window_open_time = None
-        else:
-            # Automatic thermal drop detection (using smoothed derivative _derivative_smooth)
-            if self._window_open:
-                if self._window_open_time and (now_utc - self._window_open_time) >= self._window_timeout:
-                    _LOGGER.info(
-                        "Window open timeout reached (%s). Resuming heating operation.",
-                        self._window_timeout,
-                    )
-                    self._window_open = False
-                    self._window_open_time = None
-                elif self._derivative_smooth > 0.2:
-                    _LOGGER.info(
-                        "Window closed: temperature recovery observed (+%.2f°C/h). Resuming operation.",
-                        self._derivative_smooth,
-                    )
-                    self._window_open = False
-                    self._window_open_time = None
-            else:
-                cutoff_15m = now_utc - timedelta(minutes=15)
-                recent_temps = [v for t, v in self._temp_history if t >= cutoff_15m]
-                if recent_temps and self._cur_temp is not None:
-                    max_recent = max(recent_temps)
-                    drop = max_recent - self._cur_temp
-                    if drop >= self._window_drop_threshold or (
-                        self._derivative_smooth <= WINDOW_DERIVATIVE_THRESHOLD and drop >= 0.2
-                    ):
-                        self._window_open = True
-                        self._window_open_time = now_utc
-                        self._last_window_open_ts = now_utc
-                        _LOGGER.warning(
-                            "Rapid thermal drop detected (drop %.2f°C in <= 15 min, slope %.2f°C/h). Suspending heating.",
-                            drop,
-                            self._derivative_smooth,
-                        )
+                phys_state = st_ws.state
 
+        res = evaluate_window_open_state(
+            now_utc=now_utc,
+            window_detection_active=window_detection_active,
+            physical_window_state=phys_state,
+            has_physical_sensor=bool(self._window_sensor),
+            window_open=self._window_open,
+            window_open_time=self._window_open_time,
+            last_window_open_ts=self._last_window_open_ts,
+            window_timeout=self._window_timeout,
+            window_drop_threshold=self._window_drop_threshold,
+            derivative_smooth=self._derivative_smooth,
+            cur_temp=self._cur_temp,
+            temp_history=self._temp_history,
+        )
+        self._window_open = res["window_open"]
+        self._window_open_time = res["window_open_time"]
+        self._last_window_open_ts = res["last_window_open_ts"]
         self._handle_window_recovery_state(now_utc)
 
     def _handle_window_recovery_state(self, now: datetime) -> None:
         """Arm or clear post-airing recovery damping on window closure and early convergence."""
-        if self._was_window_open and not self._window_open:
-            if self._post_airing_recovery_minutes > 0:
-                self._window_recovery_until = now + timedelta(minutes=self._post_airing_recovery_minutes)
+        res = update_window_recovery_state(
+            now=now,
+            was_window_open=self._was_window_open,
+            window_open=self._window_open,
+            window_recovery_until=self._window_recovery_until,
+            post_airing_recovery_minutes=self._post_airing_recovery_minutes,
+            post_airing_recovery_tolerance=self._post_airing_recovery_tolerance,
+            cur_temp=self._cur_temp,
+            filtered_temp=self._filtered_temp,
+        )
+        self._was_window_open = res["was_window_open"]
+        self._window_recovery_until = res["window_recovery_until"]
+        self._filtered_temp = res["filtered_temp"]
+        if res["reset_derivative"]:
             self._temp_derivative = 0.0
             self._derivative_smooth = 0.0
-        self._was_window_open = self._window_open
-
-        if self._window_recovery_until is not None:
-            timeout_reached = now >= self._window_recovery_until
-            recovered_early = (
-                self._cur_temp is not None
-                and self._filtered_temp is not None
-                and self._cur_temp >= (self._filtered_temp - self._post_airing_recovery_tolerance)
-            )
-            if timeout_reached or recovered_early:
-                self._window_recovery_until = None
-                if self._cur_temp is not None:
-                    self._filtered_temp = self._cur_temp
-                self._temp_derivative = 0.0
-                self._derivative_smooth = 0.0
-                self._observer_last_update = now
+        if res["update_observer_ts"]:
+            self._observer_last_update = now
 
     def _update_trajectory_projection(self, now: datetime) -> None:
         """Estimate filtered state and project slab trajectory at t + theta using continuous-discrete alpha-beta observer."""
@@ -1723,6 +1727,30 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._temp_history = [(t, v) for t, v in self._temp_history if t >= cutoff_15m]
 
         self._handle_window_recovery_state(now)
+
+        # Update any passive shadow models configured for parallel comparison
+        if self._shadow_models:
+            shadow_obs = self._build_model_observation(now)
+            for mid, smodel in self._shadow_models.items():
+                self._shadow_snapshots[mid] = smodel.update(shadow_obs)
+
+        # Delegate active observer to RC 2-node model when selected
+        if self._active_model_id == MODEL_RC_2NODE and self._rc2_active_model is not None:
+            active_obs = self._build_model_observation(now)
+            snap = self._rc2_active_model.update(active_obs)
+            self._filtered_temp = snap.filtered_temp
+            self._derivative_smooth = snap.derivative_hourly or 0.0
+            self._temp_derivative = self._derivative_smooth
+            self._temp_projected = snap.projected_temp
+            self._temp_predicted_for_now = snap.predicted_for_now
+            self._model_error = snap.model_error
+            self._model_error_rms = snap.model_error_rms
+            self._slab_power_w = snap.slab_power_w if snap.slab_power_w is not None else 0.0
+            self._heat_loss_power_w = snap.heat_loss_power_w
+            self._residual_power_w = snap.residual_power_w
+            self._observer_last_update = now
+            self._schedule_state_save()
+            return
 
         # Clean filter initialization on first reading (prevents startup spike to 19°C)
         if self._filtered_temp is None or self._observer_last_update is None:
@@ -2036,277 +2064,56 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             )
         )
 
-        if self._cur_temp is not None:
-            decision_set_this_tick = False
-            in_recovery = (
-                self._window_recovery_until is not None and now_utc < self._window_recovery_until
-            )
-            error = self._target_temp - self._cur_temp
-            proj_val = self._temp_projected if self._temp_projected is not None else self._cur_temp
-            projected_error = self._target_temp - proj_val
-
-            effective_rms = self._model_error_rms if self._model_error_rms is not None else 0.10
-            rule_b_threshold = min(
-                MAX_RULE_B_THRESHOLD,
-                max(
-                    self._rule_b_min_threshold,
-                    round(2.0 * effective_rms, 2),
+        decision = evaluate_heating_strategy(
+            StrategyContext(
+                now_utc=now_utc,
+                cur_temp=self._cur_temp,
+                target_temp=self._target_temp,
+                projected_temp=self._temp_projected,
+                derivative_smooth=self._derivative_smooth or 0.0,
+                model_error_rms=self._model_error_rms,
+                effective_dead_time=self._effective_dead_time,
+                effective_capacity_kwh_k=c_eff,
+                outdoor_ref=outdoor_ref,
+                off_peak_active=off_peak_active,
+                t_hc_end=t_hc_end,
+                hours_until_next_hc=hours_until_next_hc,
+                forecast_energy_need_24h_kwh=self._forecast_energy_need_24h_kwh,
+                net_energy_needed_kwh=net_energy_needed_kwh,
+                planned_heating_hours=self._planned_heating_hours,
+                e_transit_kwh=e_transit,
+                fsm_state=self._fsm_state,
+                cycle_start_time=self._cycle_start_time,
+                cycle_start_decision_key=self._cycle_start_decision_key,
+                last_stop_time=self._last_stop_time,
+                last_stop_decision_key=self._last_stop_decision_key,
+                min_cycle_duration=self._min_cycle_duration,
+                min_off_duration=self._min_off_duration,
+                peak_max_run_duration=self._peak_max_run_duration,
+                max_continuous_run_minutes=self._max_continuous_run_minutes,
+                off_peak_comfort_margin=self._off_peak_comfort_margin,
+                outdoor_precharge_max_temp=self._outdoor_precharge_max_temp,
+                comfort_safety_deficit=self._comfort_safety_deficit,
+                rule_b_min_threshold=self._rule_b_min_threshold,
+                hard_overshoot_margin=self._hard_overshoot_margin,
+                sensor_stale=self._sensor_stale,
+                cur_temp_ts=self._cur_temp_ts,
+                sensor_stale_timeout_minutes=self._sensor_stale_timeout_minutes,
+                window_open=self._window_open,
+                in_recovery=bool(self._window_recovery_until and now_utc < self._window_recovery_until),
+                stagger_remaining_sec=(
+                    self._get_inter_zone_cooldown_remaining(now_utc) if self._fsm_state == FSM_IDLE else 0
                 ),
+                thermal_runaway_derivative=self._thermal_runaway_derivative,
+                thermal_runaway_start_time=self._thermal_runaway_start_time,
             )
-            self._current_rule_b_threshold = rule_b_threshold
-
-            # Rule 0: Emergency comfort deficit bypass (unconditional if room falls >= 1.5°C below target;
-            # suspended during post-airing passive rebound)
-            if error >= EMERGENCY_COMFORT_DEFICIT_OVERRIDE and not in_recovery:
-                should_heat = True
-                decision_set_this_tick = True
-                self._decision_key = DECISION_EMERGENCY_DEFICIT
-                self._decision_reason = (
-                    f"Emergency comfort deficit bypass: curr {self._cur_temp}°C <= target {self._target_temp}°C - "
-                    f"{EMERGENCY_COMFORT_DEFICIT_OVERRIDE}°C"
-                )
-            elif off_peak_active:
-                decision_set_this_tick = True
-                hc_ceiling = self._target_temp + self._off_peak_comfort_margin
-                if self._cur_temp >= hc_ceiling or (
-                    proj_val >= (hc_ceiling + 0.2) and self._cur_temp >= self._target_temp
-                ):
-                    should_heat = False
-                    self._decision_key = DECISION_OVERSHOOT_CUTOFF
-                    self._decision_reason = (
-                        f"Off-peak comfort ceiling reached: curr {self._cur_temp}°C, "
-                        f"projected {round(proj_val, 2)}°C (ceiling: {round(hc_ceiling, 2)}°C)"
-                    )
-                elif (
-                    outdoor_ref is not None
-                    and outdoor_ref > self._outdoor_precharge_max_temp
-                    and error <= 0.0
-                ):
-                    should_heat = False
-                    self._decision_key = DECISION_IDLE
-                    self._decision_reason = (
-                        f"Idle (mild outdoor forecast {outdoor_ref}°C > {self._outdoor_precharge_max_temp}°C)"
-                    )
-                elif net_energy_needed_kwh <= 0.0 and error <= self._rule_b_min_threshold:
-                    should_heat = False
-                    self._decision_key = DECISION_ENERGY_BALANCE_SATISFIED
-                    self._decision_reason = (
-                        f"Off-peak energy balance met (24h need {self._forecast_energy_need_24h_kwh} kWh, "
-                        f"in-transit {round(e_transit, 2)} kWh, curr {self._cur_temp}°C)"
-                    )
-                else:
-                    # End-of-off-peak optimal scheduling
-                    min_run_h = self._min_cycle_duration.total_seconds() / 3600.0
-                    needed_run_h = max(min_run_h, self._planned_heating_hours)
-                    if self._max_continuous_run_minutes > 0:
-                        max_seg_h = self._max_continuous_run_minutes / 60.0
-                        if needed_run_h > max_seg_h:
-                            pauses = math.ceil(needed_run_h / max_seg_h) - 1
-                            needed_run_h += pauses * (self._min_off_duration.total_seconds() / 3600.0)
-                    target_start = (
-                        t_hc_end - timedelta(hours=needed_run_h)
-                        if t_hc_end is not None
-                        else now_utc
-                    )
-                    self._scheduled_off_peak_start_time = max(now_utc, target_start)
-                    is_running = self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
-                    if now_utc >= target_start or is_running or error > self._rule_b_min_threshold:
-                        should_heat = True
-                        self._decision_key = DECISION_OFF_PEAK_PRECHARGE
-                        self._decision_reason = (
-                            f"Off-peak predictive charge ({self._planned_heating_hours}h planned, "
-                            f"in-transit {round(e_transit, 2)} kWh, curr {self._cur_temp}°C, "
-                            f"ceiling {round(hc_ceiling, 2)}°C)"
-                        )
-                    else:
-                        should_heat = False
-                        self._decision_key = DECISION_OFF_PEAK_DEFERRED
-                        self._decision_reason = (
-                            f"Off-peak charge deferred to end of window ({self._planned_heating_hours}h needed, "
-                            f"target start {target_start.astimezone().strftime('%H:%M')})"
-                        )
-            else:
-                # Peak hours: strict top-up only if trajectory drops AND meaningful deficit predicted before next HC
-                trajectory_drop = projected_error > rule_b_threshold or (
-                    not in_recovery and error > self._rule_b_min_threshold
-                )
-                if trajectory_drop:
-                    decision_set_this_tick = True
-                    comfort_override = error >= self._comfort_safety_deficit
-                    near_hc = hours_until_next_hc <= max(0.5, self._effective_dead_time * 0.5)
-                    is_running = self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
-                    # Latch active Peak-hour top-up cycles so rising E_transit during the run
-                    # never aborts the cycle at t+1 min (preventing 30-min micro-cycles).
-                    peak_cycle_latched = (
-                        is_running and self._cycle_start_decision_key == DECISION_ANTICIPATED_DROP
-                    )
-                    # Convert net energy deficit to equivalent temperature drop (°C) to unify entry
-                    # gating in °C and avoid starting a compressor for negligible modeled noise.
-                    delta_t_equiv = (net_energy_needed_kwh / c_eff) if c_eff > 0.0 else 0.0
-                    has_meaningful_deficit = delta_t_equiv >= rule_b_threshold
-                    if comfort_override or peak_cycle_latched or (has_meaningful_deficit and not near_hc):
-                        should_heat = True
-                        self._decision_key = DECISION_ANTICIPATED_DROP
-                        self._decision_reason = (
-                            f"Peak-hour strict top-up: projected {round(proj_val, 2)}°C in {round(self._effective_dead_time, 2)}h "
-                            f"(slope: {round(self._derivative_smooth, 3)}°C/h, threshold: {rule_b_threshold}°C, "
-                            f"deficit before HC: {round(net_energy_needed_kwh, 2)} kWh / {round(delta_t_equiv, 2)}°C)"
-                        )
-                    else:
-                        should_heat = False
-                        self._decision_key = DECISION_ENERGY_BALANCE_SATISFIED
-                        self._decision_reason = (
-                            f"Peak-hour cycle skipped: energy balance met before next HC "
-                            f"(in-transit {round(e_transit, 2)} kWh, deficit {round(delta_t_equiv, 2)}°C < "
-                            f"{rule_b_threshold}°C, {round(hours_until_next_hc, 1)}h to HC)"
-                        )
-
-            # Rule C: Surface and ambient overshoot protection (+0.6°C real or projected > target + 0.8°C)
-            if error < -0.6 or (projected_error < -0.8 and self._cur_temp >= self._target_temp):
-                should_heat = False
-                self._decision_key = DECISION_OVERSHOOT_CUTOFF
-                self._decision_reason = (
-                    f"Overshoot prevention cutoff: curr {self._cur_temp}°C, "
-                    f"projected {round(proj_val, 2)}°C (target: {self._target_temp}°C)"
-                )
-            elif not should_heat and not decision_set_this_tick:
-                self._decision_key = DECISION_IDLE
-                self._decision_reason = (
-                    f"Idle (stable trajectory: curr {self._cur_temp}°C, "
-                    f"projected {round(proj_val, 2)}°C in {round(self._effective_dead_time, 2)}h)"
-                )
-
-            # Hard Ambient Overshoot Ceiling cutoff: unconditional immediate stop if room exceeds target + margin
-            if self._hard_overshoot_margin > 0 and self._cur_temp >= (self._target_temp + self._hard_overshoot_margin):
-                should_heat = False
-                self._decision_key = DECISION_HARD_OVERSHOOT_CUTOFF
-                self._decision_reason = (
-                    f"Hard overshoot ceiling cutoff: curr {self._cur_temp}°C >= "
-                    f"target {self._target_temp}°C + {self._hard_overshoot_margin}°C"
-                )
-
-        # Stale Sensor Watchdog Fail-Safe cutoff (unconditional even if outdoor sensor is unavailable - F-04)
-        if self._sensor_stale:
-            should_heat = False
-            self._decision_key = DECISION_SENSOR_STALE
-            stale_min = (
-                int((now_utc - self._cur_temp_ts).total_seconds() // 60)
-                if self._cur_temp_ts
-                else self._sensor_stale_timeout_minutes
-            )
-            self._decision_reason = (
-                f"Fail-safe shutdown: ambient sensor stale for {stale_min} min "
-                f"(timeout: {self._sensor_stale_timeout_minutes} min)"
-            )
-
-        # Rule E: Open window / ventilation detection (unconditional - F-04)
-        if self._window_open:
-            should_heat = False
-            self._decision_key = DECISION_WINDOW_OPEN
-            self._decision_reason = "Open window / ventilation detected. Heating suspended."
-
-        # Rule F: Multi-Zone inter-compressor anti-inrush startup cooldown (shared via hass.data[DOMAIN])
-        if should_heat and self._fsm_state == FSM_IDLE:
-            stagger_remaining_sec = self._get_inter_zone_cooldown_remaining(now_utc)
-            if stagger_remaining_sec > 0:
-                should_heat = False
-                self._decision_key = DECISION_STAGGERED_STARTUP
-                self._decision_reason = (
-                    f"Staggered startup delay ({stagger_remaining_sec}s remaining, anti inrush peak protection)"
-                )
-
-        # Automatic post-peak-cap slab thermal diffusion pause (derived from 0.5 * effective_dead_time,
-        # bounded to [min_off_duration, 60 min], bypassed on comfort/freeze emergency or off-peak entry).
-        if (
-            should_heat
-            and not off_peak_active
-            and self._fsm_state == FSM_IDLE
-            and self._last_stop_decision_key == DECISION_PEAK_CYCLE_CAP
-            and self._last_stop_time is not None
-        ):
-            is_comfort_emergency = (
-                self._cur_temp is not None
-                and (self._target_temp - self._cur_temp) >= self._comfort_safety_deficit
-            )
-            if not is_comfort_emergency:
-                diffusion_pause_sec = max(
-                    self._min_off_duration.total_seconds(),
-                    min(
-                        PEAK_DIFFUSION_PAUSE_MAX_MINUTES * 60.0,
-                        0.5 * self._effective_dead_time * 3600.0,
-                    ),
-                )
-                elapsed_since_stop = (now_utc - self._last_stop_time).total_seconds()
-                if elapsed_since_stop < diffusion_pause_sec:
-                    should_heat = False
-                    remaining_min = int((diffusion_pause_sec - elapsed_since_stop + 59) // 60)
-                    self._decision_key = DECISION_PEAK_CYCLE_CAP
-                    self._decision_reason = (
-                        f"Slab thermal diffusion pause after peak cycle cap ({remaining_min} min remaining)"
-                    )
-
-        # Rule G: Peak-hour top-up run duration cap (Adaptive PWM period modulation)
-        # In peak hours, avoid deep continuous gavage at expensive grid tariffs. Once top-up reaches
-        # peak_max_run_duration (default 45 min, >= 30 min Danfoss min runtime), stop to let heat pulse diffuse.
-        if (
-            should_heat
-            and not off_peak_active
-            and self._peak_max_run_duration.total_seconds() > 0
-            and self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
-            and self._cycle_start_time
-        ):
-            active_run_sec = (now_utc - self._cycle_start_time).total_seconds()
-            is_comfort_emergency = (
-                self._cur_temp is not None
-                and (self._target_temp - self._cur_temp) >= self._comfort_safety_deficit
-            )
-            if (
-                active_run_sec >= self._peak_max_run_duration.total_seconds()
-                and not is_comfort_emergency
-            ):
-                should_heat = False
-                self._decision_key = DECISION_PEAK_CYCLE_CAP
-                self._decision_reason = (
-                    f"Peak-hour top-up cycle completed ({int(active_run_sec // 60)} min run cap reached, "
-                    f"allowing slab thermal diffusion)"
-                )
-
-        # Global Maximum Continuous Run Cap (mandatory slab diffusion pause across all tariffs)
-        if (
-            should_heat
-            and self._max_continuous_run_minutes > 0
-            and self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
-            and self._cycle_start_time
-        ):
-            active_run_sec = (now_utc - self._cycle_start_time).total_seconds()
-            if active_run_sec >= (self._max_continuous_run_minutes * 60):
-                should_heat = False
-                self._decision_key = DECISION_MAX_RUN_CAP
-                self._decision_reason = (
-                    f"Maximum continuous run duration reached ({int(active_run_sec // 60)} min >= "
-                    f"{self._max_continuous_run_minutes} min): enforcing thermal diffusion pause"
-                )
-
-        # Thermal Runaway Cutoff (abnormal heating rate dT/dt > threshold sustained for >30min)
-        if (
-            should_heat
-            and self._thermal_runaway_derivative > 0
-            and self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
-        ):
-            if self._derivative_smooth is not None and self._derivative_smooth > self._thermal_runaway_derivative:
-                if self._thermal_runaway_start_time is None:
-                    self._thermal_runaway_start_time = now_utc
-                elif (now_utc - self._thermal_runaway_start_time).total_seconds() >= 1800:
-                    should_heat = False
-                    self._decision_key = DECISION_THERMAL_RUNAWAY
-                    self._decision_reason = (
-                        f"Emergency cutoff: thermal runaway detected (dT/dt = "
-                        f"{round(self._derivative_smooth, 2)}°C/h > {self._thermal_runaway_derivative}°C/h for >30m)"
-                    )
-            else:
-                self._thermal_runaway_start_time = None
-        else:
-            self._thermal_runaway_start_time = None
+        )
+        should_heat = decision.should_heat
+        self._decision_key = decision.decision_key
+        self._decision_reason = decision.decision_reason
+        self._current_rule_b_threshold = decision.rule_b_threshold
+        self._scheduled_off_peak_start_time = decision.scheduled_off_peak_start_time
+        self._thermal_runaway_start_time = decision.thermal_runaway_start_time
 
         # 6. Execute heating decision under strict FSM constraints
         if should_heat:
@@ -2635,18 +2442,11 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
     def _get_inter_zone_cooldown_remaining(self, now: datetime) -> int:
         """Return remaining seconds of the 5-minute inter-compressor anti-inrush cooldown."""
-        shared = self._get_shared_startup_state()
-        if shared is None:
-            return 0
-        last_start_ts = shared.get("last_start_ts")
-        last_start_zone = shared.get("last_start_zone")
-        my_zone = self._unique_id or self._name
-        if not isinstance(last_start_ts, datetime) or last_start_zone == my_zone:
-            return 0
-        since_last = (now - last_start_ts).total_seconds()
-        if 0 <= since_last < MULTI_ZONE_STARTUP_COOLDOWN_SECONDS:
-            return int(MULTI_ZONE_STARTUP_COOLDOWN_SECONDS - since_last)
-        return 0
+        return get_inter_zone_cooldown_remaining(
+            self._get_shared_startup_state(),
+            self._unique_id or self._name,
+            now,
+        )
 
     async def _async_start_heating_safe(self) -> None:
         """Start compressor if minimum off-cycle safety conditions are satisfied."""
@@ -2656,28 +2456,29 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self._reconcile_rejected_or_stopped_heater(now)
             return
 
-        # Check daily compressor cycle budget (Danfoss anti-fatigue)
-        if self._cycles_today >= self._max_cycles:
-            _LOGGER.info(
-                "Start denied: daily compressor cycle budget exhausted (%d / %d). Next budget at midnight.",
-                self._cycles_today,
-                self._max_cycles,
-            )
-            self._decision_key = DECISION_CYCLE_BUDGET_EXHAUSTED
-            self._decision_reason = (
-                f"Daily cycle budget exhausted ({self._cycles_today}/{self._max_cycles}). "
-                "Next budget at midnight."
-            )
-            return
-
-        if self._fsm_state == FSM_WAITING_MIN_OFF:
-            elapsed = (now - self._last_state_change).total_seconds()
-            if elapsed < self._min_off_duration.total_seconds():
-                _LOGGER.debug(
-                    "Startup deferred: compressor minimum off safety in progress (%ds remaining)",
-                    int(self._min_off_duration.total_seconds() - elapsed),
+        allowed, reason = can_start_compressor(
+            fsm_state=self._fsm_state,
+            last_state_change=self._last_state_change,
+            now=now,
+            min_off_duration=self._min_off_duration,
+            cycles_today=self._cycles_today,
+            max_cycles=self._max_cycles,
+        )
+        if not allowed:
+            if reason == "cycle_budget_exhausted":
+                _LOGGER.info(
+                    "Start denied: daily compressor cycle budget exhausted (%d / %d). Next budget at midnight.",
+                    self._cycles_today,
+                    self._max_cycles,
                 )
-                return
+                self._decision_key = DECISION_CYCLE_BUDGET_EXHAUSTED
+                self._decision_reason = (
+                    f"Daily cycle budget exhausted ({self._cycles_today}/{self._max_cycles}). "
+                    "Next budget at midnight."
+                )
+            else:
+                _LOGGER.debug("Startup deferred: compressor minimum off safety in progress (%s)", reason)
+            return
 
         # Start heating (physical or simulated)
         self._simulated_heater_state = True
@@ -2771,14 +2572,18 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                         )
             return
 
-        if self._fsm_state == FSM_RUNNING_MIN_LOCK:
-            elapsed = (now - self._last_state_change).total_seconds()
-            if elapsed < self._min_cycle_duration.total_seconds():
-                _LOGGER.debug(
-                    "Stop deferred: compressor minimum runtime safety in progress (%ds remaining)",
-                    int(self._min_cycle_duration.total_seconds() - elapsed),
-                )
-                return
+        can_stop, rem_sec = can_stop_compressor(
+            fsm_state=self._fsm_state,
+            last_state_change=self._last_state_change,
+            now=now,
+            min_cycle_duration=self._min_cycle_duration,
+        )
+        if not can_stop:
+            _LOGGER.debug(
+                "Stop deferred: compressor minimum runtime safety in progress (%ds remaining)",
+                rem_sec,
+            )
+            return
 
         # Stop heating (physical or simulated)
         self._simulated_heater_state = False

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.7.0] - 2026-12-12
+
+### Added
+- **Pluggable Thermal Model Architecture (`models/`)**: Introduced `ThermalModelBase` (`models/base.py`), `MODEL_REGISTRY`, `Gamma1DModel` (`gamma_1d`), and `Rc2NodeModel` (`rc_2node`) with counterfactual trajectory projection (`predict(horizon_hours, assumed_heater_on)`).
+- **Per-Model Shadow Mode**: Added `active_model` and `shadow_models` configuration options with dedicated `Store` persistence and dynamic diagnostic sensors (`temp_projected_ahead`, `temp_predicted_for_now`, `model_error`, `model_error_rms`, etc.) for passive side-by-side model comparison.
+
+### Changed
+- **Modular Regulation Split**: Extracted `CompressorFSM` (`compressor_fsm.py`), weather/window helpers (`environment.py`), and `StrategyBrain` (`strategy.py`) from `climate.py` for clean separation between physical modeling, compressor hardware safeties, and tariff/comfort strategy.
+- **4-Category Options Menu (`OptionsFlow`)**: Migrated `PwmFloorHeatingOptionsFlowHandler` to a structured 4-entry menu (`model_select` → `model_params`, `strategy`, `safeties`, `wiring`) with dynamic model parameter filtering, and clarified `dry_run` labels as *Simulation Mode (no physical switching)*.
+- **Zero-Regression Defaults**: Existing installations continue defaulting to `active_model: "gamma_1d"` and `shadow_models: []`.
+
+### Removed
+- **Redundant `rc2_lookahead_hours` Option**: Removed the redundant lookahead parameter from `RC 2-Node` configuration forms (prediction horizons remain driven by the room's dead time / `strategy`).
+
+---
+
 ## [0.6.2] - 2026-12-05
 
 ### Fixed

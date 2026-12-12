@@ -1,0 +1,189 @@
+"""Weather demand curve cascade and open-window / post-airing recovery helpers."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import Any
+
+from .const import (
+    DEMAND_CURVE_TIER_KALATA_DERIVATIVE,
+    DEMAND_CURVE_TIER_OUTDOOR_PERSISTENCE,
+    DEMAND_CURVE_TIER_WEATHER_API,
+    WINDOW_DERIVATIVE_THRESHOLD,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def build_hourly_demand_curve(
+    target_temp: float,
+    effective_heat_loss_wk: float,
+    effective_capacity_kwh_k: float,
+    forecast_curve: list[tuple[datetime, float]],
+    outdoor_temp: float | None,
+    outdoor_sensor_stale: bool,
+    outdoor_history_24h: list[tuple[datetime, float]],
+    derivative_smooth: float | None,
+) -> tuple[list[float], str, float | None, bool]:
+    """Build 24h hourly thermal demand curve (kW) using strict 3-tier fallback cascade."""
+    if forecast_curve:
+        temps = [val for _, val in forecast_curve]
+        while len(temps) < 24:
+            temps.append(temps[-1])
+        temps = temps[:24]
+        avg_ext = round(sum(temps) / len(temps), 2)
+        curve_kw = [
+            (effective_heat_loss_wk * max(0.0, target_temp - t_ext)) / 1000.0 for t_ext in temps
+        ]
+        return curve_kw, DEMAND_CURVE_TIER_WEATHER_API, avg_ext, False
+
+    if outdoor_temp is not None and not outdoor_sensor_stale:
+        if len(outdoor_history_24h) >= 3:
+            hist_temps = [v for _, v in outdoor_history_24h]
+            shift = outdoor_temp - hist_temps[-1]
+            temps = [hist_temps[i % len(hist_temps)] + (shift * 0.5) for i in range(24)]
+        else:
+            temps = [float(outdoor_temp)] * 24
+        avg_ext = round(sum(temps) / len(temps), 2)
+        curve_kw = [
+            (effective_heat_loss_wk * max(0.0, target_temp - t_ext)) / 1000.0 for t_ext in temps
+        ]
+        return curve_kw, DEMAND_CURVE_TIER_OUTDOOR_PERSISTENCE, avg_ext, True
+
+    cooling_rate = max(0.0, -derivative_smooth) if derivative_smooth is not None else 0.0
+    p_kw = effective_capacity_kwh_k * cooling_rate
+    return [p_kw] * 24, DEMAND_CURVE_TIER_KALATA_DERIVATIVE, None, True
+
+
+def integrate_demand_curve_kwh(curve_kw: list[float], hours: float) -> float:
+    """Integrate hourly power demand curve (kW) over a fractional horizon in hours."""
+    if not curve_kw or hours <= 0.0:
+        return 0.0
+    capped_h = min(float(len(curve_kw)), hours)
+    whole = int(capped_h)
+    frac = capped_h - whole
+    total = sum(curve_kw[:whole])
+    if frac > 0.0 and whole < len(curve_kw):
+        total += curve_kw[whole] * frac
+    return total
+
+
+def evaluate_window_open_state(
+    now_utc: datetime,
+    window_detection_active: bool,
+    physical_window_state: str | None,
+    has_physical_sensor: bool,
+    window_open: bool,
+    window_open_time: datetime | None,
+    last_window_open_ts: datetime | None,
+    window_timeout: timedelta,
+    window_drop_threshold: float,
+    derivative_smooth: float,
+    cur_temp: float | None,
+    temp_history: list[tuple[datetime, float]],
+) -> dict[str, Any]:
+    """Evaluate open-window state from physical contact sensor or rapid thermal drop."""
+    if not window_detection_active:
+        return {
+            "window_open": False,
+            "window_open_time": None,
+            "last_window_open_ts": last_window_open_ts,
+        }
+
+    new_open = window_open
+    new_open_time = window_open_time
+    new_last_ts = last_window_open_ts
+
+    if has_physical_sensor:
+        if physical_window_state is not None:
+            new_open = physical_window_state == "on"
+            if new_open:
+                new_last_ts = now_utc
+                if new_open_time is None:
+                    new_open_time = now_utc
+            else:
+                new_open_time = None
+    else:
+        if new_open:
+            if new_open_time and (now_utc - new_open_time) >= window_timeout:
+                _LOGGER.info(
+                    "Window open timeout reached (%s). Resuming heating operation.",
+                    window_timeout,
+                )
+                new_open = False
+                new_open_time = None
+            elif derivative_smooth > 0.2:
+                _LOGGER.info(
+                    "Window closed: temperature recovery observed (+%.2f°C/h). Resuming operation.",
+                    derivative_smooth,
+                )
+                new_open = False
+                new_open_time = None
+        else:
+            cutoff_15m = now_utc - timedelta(minutes=15)
+            recent_temps = [v for t, v in temp_history if t >= cutoff_15m]
+            if recent_temps and cur_temp is not None:
+                drop = max(recent_temps) - cur_temp
+                if drop >= window_drop_threshold or (
+                    derivative_smooth <= WINDOW_DERIVATIVE_THRESHOLD and drop >= 0.2
+                ):
+                    new_open = True
+                    new_open_time = now_utc
+                    new_last_ts = now_utc
+                    _LOGGER.warning(
+                        "Rapid thermal drop detected (drop %.2f°C in <= 15 min, slope %.2f°C/h). "
+                        "Suspending heating.",
+                        drop,
+                        derivative_smooth,
+                    )
+
+    return {
+        "window_open": new_open,
+        "window_open_time": new_open_time,
+        "last_window_open_ts": new_last_ts,
+    }
+
+
+def update_window_recovery_state(
+    now: datetime,
+    was_window_open: bool,
+    window_open: bool,
+    window_recovery_until: datetime | None,
+    post_airing_recovery_minutes: int,
+    post_airing_recovery_tolerance: float,
+    cur_temp: float | None,
+    filtered_temp: float | None,
+) -> dict[str, Any]:
+    """Arm or clear post-airing recovery damping on window closure and early convergence."""
+    reset_deriv = False
+    new_recovery_until = window_recovery_until
+    new_filtered = filtered_temp
+    update_obs_ts = False
+
+    if was_window_open and not window_open:
+        if post_airing_recovery_minutes > 0:
+            new_recovery_until = now + timedelta(minutes=post_airing_recovery_minutes)
+        reset_deriv = True
+
+    if new_recovery_until is not None:
+        timeout_reached = now >= new_recovery_until
+        recovered_early = (
+            cur_temp is not None
+            and filtered_temp is not None
+            and cur_temp >= (filtered_temp - post_airing_recovery_tolerance)
+        )
+        if timeout_reached or recovered_early:
+            new_recovery_until = None
+            if cur_temp is not None:
+                new_filtered = cur_temp
+            reset_deriv = True
+            update_obs_ts = True
+
+    return {
+        "was_window_open": window_open,
+        "window_recovery_until": new_recovery_until,
+        "reset_derivative": reset_deriv,
+        "filtered_temp": new_filtered,
+        "update_observer_ts": update_obs_ts,
+    }

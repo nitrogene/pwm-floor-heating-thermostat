@@ -31,13 +31,17 @@ from .const import (
     ATTR_EARLIEST_TRANSITION_TIME,
     ATTR_NEXT_TRANSITION_REASON,
     ATTR_NEXT_TRANSITION_TYPE,
+    CONF_ACTIVE_MODEL,
+    CONF_SHADOW_MODELS,
     DECISION_OPTIONS,
+    DEFAULT_ACTIVE_MODEL,
     DOMAIN,
     FSM_IDLE,
     FSM_RUNNING_MIN_LOCK,
     FSM_RUNNING_NORMAL,
     FSM_WAITING_MIN_OFF,
     INTEGRATION_VERSION,
+    MODEL_RC_2NODE,
 )
 from .coordinator import PwmThermostatCoordinator
 
@@ -49,6 +53,7 @@ class PwmSensorEntityDescription(SensorEntityDescription):
     """Detailed description of a PWM diagnostic sensor."""
 
     value_fn: Callable[[Any], Any] = lambda x: None
+    display_name: str | None = None
 
 
 SENSOR_TYPES: tuple[PwmSensorEntityDescription, ...] = (
@@ -228,7 +233,71 @@ async def async_setup_entry(
         PwmDiagnosticSensor(coordinator, description, entry)
         for description in SENSOR_TYPES
     ]
+
+    active_model = entry.options.get(
+        CONF_ACTIVE_MODEL, entry.data.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL)
+    )
+    shadow_models = entry.options.get(CONF_SHADOW_MODELS, entry.data.get(CONF_SHADOW_MODELS, [])) or []
+    for mid in dict.fromkeys(str(m) for m in shadow_models if str(m) != active_model):
+        entities.extend(_build_shadow_sensors(coordinator, entry, mid))
+
     async_add_entities(entities)
+
+
+def _build_shadow_sensors(
+    coordinator: PwmThermostatCoordinator,
+    entry: ConfigEntry,
+    model_id: str,
+) -> list[PwmDiagnosticSensor]:
+    """Create diagnostic sensors for a passive shadow model."""
+    label = "RC2" if model_id == MODEL_RC_2NODE else model_id
+
+    def _snap(t: Any) -> Any:
+        snaps = getattr(t, "_shadow_snapshots", None)
+        return snaps.get(model_id) if isinstance(snaps, dict) else None
+
+    specs: list[PwmSensorEntityDescription] = [
+        PwmSensorEntityDescription(
+            key=f"shadow_{model_id}_projected_temp",
+            display_name=f"Shadow {label} projected temperature",
+            native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+            device_class=SensorDeviceClass.TEMPERATURE,
+            state_class=SensorStateClass.MEASUREMENT,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=lambda t, _s=_snap: getattr(_s(t), "projected_temp", None),
+        ),
+        PwmSensorEntityDescription(
+            key=f"shadow_{model_id}_predicted_for_now",
+            display_name=f"Shadow {label} predicted for now",
+            native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+            device_class=SensorDeviceClass.TEMPERATURE,
+            state_class=SensorStateClass.MEASUREMENT,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=lambda t, _s=_snap: getattr(_s(t), "predicted_for_now", None),
+        ),
+        PwmSensorEntityDescription(
+            key=f"shadow_{model_id}_model_error_rms",
+            display_name=f"Shadow {label} model error RMS (24h)",
+            native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+            device_class=SensorDeviceClass.TEMPERATURE,
+            state_class=SensorStateClass.MEASUREMENT,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=lambda t, _s=_snap: getattr(_s(t), "model_error_rms", None),
+        ),
+    ]
+    if model_id == MODEL_RC_2NODE:
+        specs.append(
+            PwmSensorEntityDescription(
+                key=f"shadow_{model_id}_slab_temp_est",
+                display_name=f"Shadow {label} slab temperature",
+                native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+                device_class=SensorDeviceClass.TEMPERATURE,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=EntityCategory.DIAGNOSTIC,
+                value_fn=lambda t, _s=_snap: getattr(_s(t), "slab_temp_est", None),
+            )
+        )
+    return [PwmDiagnosticSensor(coordinator, desc, entry) for desc in specs]
 
 
 class PwmDiagnosticSensor(CoordinatorEntity[PwmThermostatCoordinator], SensorEntity):
@@ -249,6 +318,8 @@ class PwmDiagnosticSensor(CoordinatorEntity[PwmThermostatCoordinator], SensorEnt
         self._entry = entry
         self._unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_unique_id = self._unique_id
+        if description.display_name is not None:
+            self._attr_name = description.display_name
 
     @property
     def native_value(self) -> Any:

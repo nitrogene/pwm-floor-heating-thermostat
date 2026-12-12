@@ -237,22 +237,26 @@ def test_v030_config_flow_and_options_flow():
 
         options_flow = PwmFloorHeatingOptionsFlowHandler(entry)
         options_result = await options_flow.async_step_init(user_input=None)
-        assert options_result["type"] == "form"
+        assert options_result["type"] == "menu"
         assert options_result["step_id"] == "init"
 
-        # Save new values via options flow
-        updated_options = {
+        # Save new safety values via options flow
+        updated_safeties = {
             CONF_SENSOR_STALE_TIMEOUT_MINUTES: 60,
             CONF_MAX_CONTINUOUS_RUN_MINUTES: 90,
             CONF_THERMAL_RUNAWAY_DERIVATIVE: 1.2,
-            CONF_HARD_OVERSHOOT_MARGIN: 0.8,
         }
-        options_save = await options_flow.async_step_init(user_input=updated_options)
+        options_save = await options_flow.async_step_safeties(user_input=updated_safeties)
         assert options_save["type"] == "create_entry"
         assert options_save["data"][CONF_SENSOR_STALE_TIMEOUT_MINUTES] == 60
         assert options_save["data"][CONF_MAX_CONTINUOUS_RUN_MINUTES] == 90
         assert options_save["data"][CONF_THERMAL_RUNAWAY_DERIVATIVE] == 1.2
-        assert options_save["data"][CONF_HARD_OVERSHOOT_MARGIN] == 0.8
+
+        strategy_save = await options_flow.async_step_strategy(
+            user_input={CONF_HARD_OVERSHOOT_MARGIN: 0.8}
+        )
+        assert strategy_save["type"] == "create_entry"
+        assert strategy_save["data"][CONF_HARD_OVERSHOOT_MARGIN] == 0.8
 
     asyncio.run(_test())
 
@@ -316,7 +320,7 @@ def test_stale_sensor_timeout_zero_allowed_in_options_flow(base_config):
         entry.options = {}
 
         options_flow = PwmFloorHeatingOptionsFlowHandler(entry)
-        options_save = await options_flow.async_step_init(
+        options_save = await options_flow.async_step_safeties(
             user_input={CONF_SENSOR_STALE_TIMEOUT_MINUTES: 0}
         )
         assert options_save["type"] == "create_entry"

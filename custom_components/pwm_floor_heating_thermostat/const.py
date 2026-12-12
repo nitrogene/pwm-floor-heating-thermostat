@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-INTEGRATION_VERSION = "0.6.2"
+INTEGRATION_VERSION = "0.7.0"
 
 
 def get_integration_version() -> str:
@@ -221,3 +221,22 @@ DECISION_OPTIONS = [
     DECISION_THERMAL_RUNAWAY,
     DECISION_CYCLE_BUDGET_EXHAUSTED,
 ]
+
+# Pluggable thermal model & per-model Shadow Mode
+CONF_ACTIVE_MODEL = "active_model"
+CONF_SHADOW_MODELS = "shadow_models"
+MODEL_GAMMA_1D = "gamma_1d"
+MODEL_RC_2NODE = "rc_2node"
+DEFAULT_ACTIVE_MODEL = MODEL_GAMMA_1D
+AVAILABLE_THERMAL_MODELS = [MODEL_GAMMA_1D, MODEL_RC_2NODE]
+
+# RC 2-node state-space parameters (Slab + Room)
+CONF_RC2_P_CHAUFFE = "rc2_p_chauffe"
+CONF_RC2_A = "rc2_a"
+CONF_RC2_B = "rc2_b"
+CONF_RC2_K_EXT = "rc2_k_ext"
+
+DEFAULT_RC2_P_CHAUFFE = 0.88685
+DEFAULT_RC2_A = 0.0642
+DEFAULT_RC2_B = 0.07704
+DEFAULT_RC2_K_EXT = 0.02629

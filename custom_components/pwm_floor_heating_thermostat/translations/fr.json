@@ -14,8 +14,8 @@
           "off_peak_end_entity": "Entité heure de fin des Heures Creuses (input_datetime / sensor)",
           "off_peak_duration_hours": "Durée de la plage Heures Creuses (heures)",
           "off_peak_comfort_margin": "Marge de confort plafond en Heures Creuses (°C)",
-          "dry_run": "Mode Simulation / Shadow Mode (aucun ordre physique)",
-          "observed_heater": "Actionneur physique observé (comparaison Shadow Mode)",
+          "dry_run": "Mode Simulation (sans commande physique)",
+          "observed_heater": "Actionneur physique observé (comparaison Mode Simulation)",
           "heat_loss_wk": "Déperditions de référence (valeur initiale) H (W/K)",
           "power_watts": "Puissance thermique utile (W)",
           "thermal_capacity_kwh_k": "Capacité thermique de la zone C_eff (kWh/K)",
@@ -35,11 +35,23 @@
           "post_airing_recovery_tolerance": "Tolérance de sortie anticipée post-aération (°C)",
           "min_cycle_duration": "Durée minimale de marche compresseur (minutes)",
           "min_off_cycle_duration": "Durée minimale de repos compresseur (minutes)",
-          "max_cycles_per_day": "Budget maximal de cycles compresseur par jour"
+          "max_cycles_per_day": "Budget maximal de cycles compresseur par jour",
+          "active_model": "Modèle thermique actif",
+          "shadow_models": "Modèles Shadow (observation passive en parallèle)"
         },
         "data_description": {
           "post_airing_recovery_minutes": "Délai maximal (0 pour désactiver) après la fermeture de fenêtre pendant lequel l'observateur reste figé pour laisser l'air se rééquilibrer avec les murs et la dalle sans déclencher de cycle inutile en Heures Pleines.",
           "post_airing_recovery_tolerance": "Écart maximal par rapport à la température d'avant aération permettant de terminer la phase de stabilisation plus tôt dès que la pièce a récupéré (ex. 0,2 °C)."
+        }
+      },
+      "rc2_params": {
+        "title": "Paramètres du modèle RC 2 nœuds",
+        "description": "Ajustez les paramètres d espace d état (Dalle + Pièce). Les valeurs par défaut sont dérivées de vos paramètres physiques.",
+        "data": {
+          "rc2_p_chauffe": "Taux de chauffe dalle p_chauffe (°C/h)",
+          "rc2_a": "Couplage dalle -> pièce a (h⁻¹)",
+          "rc2_b": "Couplage pièce -> dalle b (h⁻¹)",
+          "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)"
         }
       }
     },
@@ -47,7 +59,7 @@
       "missing_target_sensor": "Une sonde de température ambiante est obligatoire.",
       "missing_outdoor_sensor": "Une sonde de température extérieure est obligatoire.",
       "missing_weather_entity": "Une entité de prévisions météo est obligatoire.",
-      "heater_required_unless_dry_run": "Un actionneur physique (relais) est obligatoire lorsque le mode Simulation / Shadow est désactivé."
+      "heater_required_unless_dry_run": "Un actionneur physique (relais) est obligatoire lorsque le mode Simulation est désactivé."
     },
     "abort": {
       "already_configured": "Ce thermostat ou cette sonde est déjà configuré."
@@ -57,47 +69,87 @@
     "step": {
       "init": {
         "title": "Options du thermostat",
-        "description": "Ajuster les paramètres thermodynamiques et les fonctions de régulation.",
+        "description": "Choisissez une catégorie de configuration à ajuster.",
+        "menu_options": {
+          "model_select": "1. Modèles thermiques (Actif & Shadow)",
+          "strategy": "2. Stratégie & Consignes (HC, Confort, Aération)",
+          "safeties": "3. Sécurités Compresseur & Garde-fous",
+          "wiring": "4. Câblage matériel & Simulation"
+        }
+      },
+      "model_select": {
+        "title": "Sélection des modèles thermiques",
+        "description": "Choisissez le modèle thermique actif pilotant la régulation et les éventuels modèles Shadow passifs.",
         "data": {
-          "dry_run": "Mode simulation / Shadow Mode",
-          "observed_heater": "Actionneur physique observé",
-          "heater": "Actionneur / Relais de chauffe piloté",
+          "active_model": "Modèle thermique actif",
+          "shadow_models": "Modèles Shadow (observation passive en parallèle)"
+        }
+      },
+      "model_params": {
+        "title": "Paramètres du modèle thermique",
+        "description": "Ajustez les paramètres physiques du ou des modèles thermiques sélectionnés.",
+        "data": {
+          "power_watts": "Puissance thermique utile (W)",
+          "heat_loss_wk": "Déperditions de référence (valeur initiale) H (W/K)",
+          "thermal_capacity_kwh_k": "Capacité thermique de la zone C_eff (kWh/K)",
+          "dead_time_hours": "Temps mort de dalle (heures)",
+          "kalata_process_noise": "Bruit de processus Kalata q_proc ((°C/h)²/h)",
+          "auto_calibrate_heat_loss": "Auto-adaptation douce du coefficient H (Mode B)",
+          "heat_loss_confidence_samples": "Seuil d'échantillons Mode B pour application directe sans frein",
+          "auto_calibrate_dead_time": "Auto-adaptation douce du temps mort Thêta (Mode B)",
+          "rc2_p_chauffe": "Taux de chauffe dalle p_chauffe (°C/h)",
+          "rc2_a": "Couplage dalle -> pièce a (h⁻¹)",
+          "rc2_b": "Couplage pièce -> dalle b (h⁻¹)",
+          "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)"
+        }
+      },
+      "strategy": {
+        "title": "Stratégie & Consignes",
+        "description": "Configurez les plages Heures Creuses, les consignes, les marges de confort et la détection d'aération.",
+        "data": {
           "off_peak_start_entity": "Entité heure de début des Heures Creuses (input_datetime / sensor)",
           "off_peak_end_entity": "Entité heure de fin des Heures Creuses (input_datetime / sensor)",
           "off_peak_duration_hours": "Durée de la plage Heures Creuses (heures)",
           "off_peak_comfort_margin": "Marge de confort plafond en Heures Creuses (°C)",
-          "heat_loss_wk": "Déperditions de référence (valeur initiale) H (W/K)",
-          "power_watts": "Puissance thermique utile (W)",
-          "thermal_capacity_kwh_k": "Capacité thermique de la zone C_eff (kWh/K)",
-          "dead_time_hours": "Temps mort de dalle (heures)",
-          "window_detection": "Détection d'aération active",
-          "window_sensor": "Capteur d'ouverture de fenêtre",
+          "outdoor_precharge_max_temp": "Plafond température extérieure pour précharge HC (°C)",
+          "comfort_temp": "Température consigne Confort (°C)",
           "eco_temp": "Température consigne Eco (°C)",
           "away_temp": "Température consigne Absence (°C)",
-          "auto_calibrate_heat_loss": "Auto-adaptation douce du coefficient H (Mode B)",
-          "heat_loss_confidence_samples": "Seuil d'échantillons Mode B pour application directe sans frein",
-          "auto_calibrate_dead_time": "Auto-adaptation douce du temps mort Thêta (Mode B)",
-          "peak_max_run_duration": "Durée maximale d'un cycle en Heures Pleines (minutes)",
-          "kalata_process_noise": "Bruit de processus Kalata q_proc ((°C/h)²/h)",
-          "outdoor_precharge_max_temp": "Plafond température extérieure pour précharge HC (°C)",
           "comfort_safety_deficit": "Seuil de déficit thermique de sécurité confort (°C)",
           "rule_b_min_threshold": "Seuil plancher d'anticipation Règle B (°C)",
-          "weather_entity": "Entité service météo (prévisions horaires 24h)",
-          "sensor_stale_timeout_minutes": "Délai d'inactivité de la sonde ambiante / Watchdog (minutes)",
-          "max_continuous_run_minutes": "Durée maximale de marche continue globale (minutes)",
-          "thermal_runaway_derivative": "Seuil de dérivée d'emballement thermique (°C/h)",
           "hard_overshoot_margin": "Marge d'overshoot inconditionnel plafond (°C)",
-          "comfort_temp": "Température consigne Confort (°C)",
+          "window_detection": "Détection d'aération active",
           "window_detection_sensor": "Interrupteur / Capteur d'activation de la détection d'aération",
+          "window_sensor": "Capteur d'ouverture de fenêtre",
           "post_airing_recovery_minutes": "Durée de stabilisation post-aération (minutes)",
-          "post_airing_recovery_tolerance": "Tolérance de sortie anticipée post-aération (°C)",
-          "min_cycle_duration": "Durée minimale de marche compresseur (minutes)",
-          "min_off_cycle_duration": "Durée minimale de repos compresseur (minutes)",
-          "max_cycles_per_day": "Budget maximal de cycles compresseur par jour"
+          "post_airing_recovery_tolerance": "Tolérance de sortie anticipée post-aération (°C)"
         },
         "data_description": {
           "post_airing_recovery_minutes": "Délai maximal (0 pour désactiver) après la fermeture de fenêtre pendant lequel l'observateur reste figé pour laisser l'air se rééquilibrer avec les murs et la dalle sans déclencher de cycle inutile en Heures Pleines.",
           "post_airing_recovery_tolerance": "Écart maximal par rapport à la température d'avant aération permettant de terminer la phase de stabilisation plus tôt dès que la pièce a récupéré (ex. 0,2 °C)."
+        }
+      },
+      "safeties": {
+        "title": "Sécurités Compresseur & Garde-fous",
+        "description": "Configurez les temporisations matérielles des compresseurs, les budgets de cycles et les garde-fous sondes.",
+        "data": {
+          "min_cycle_duration": "Durée minimale de marche compresseur (minutes)",
+          "min_off_cycle_duration": "Durée minimale de repos compresseur (minutes)",
+          "peak_max_run_duration": "Durée maximale d'un cycle en Heures Pleines (minutes)",
+          "max_continuous_run_minutes": "Durée maximale de marche continue globale (minutes)",
+          "max_cycles_per_day": "Budget maximal de cycles compresseur par jour",
+          "thermal_runaway_derivative": "Seuil de dérivée d'emballement thermique (°C/h)",
+          "sensor_stale_timeout_minutes": "Délai d'inactivité de la sonde ambiante / Watchdog (minutes)"
+        }
+      },
+      "wiring": {
+        "title": "Câblage matériel & Simulation",
+        "description": "Configurez la source météo, le relais de chauffe physique et le mode Simulation.",
+        "data": {
+          "weather_entity": "Entité service météo (prévisions horaires 24h)",
+          "heater": "Actionneur / Relais de chauffe piloté",
+          "dry_run": "Mode Simulation (sans commande physique)",
+          "observed_heater": "Actionneur physique observé"
         }
       }
     }
@@ -232,6 +284,14 @@
             "name": "Heures Creuses actives"
           }
         }
+      }
+    }
+  },
+  "selector": {
+    "thermal_model": {
+      "options": {
+        "gamma_1d": "Gamma 1D + Kalata (Historique v0.6.2)",
+        "rc_2node": "RC 2 Nœuds (Dalle + Pièce)"
       }
     }
   }

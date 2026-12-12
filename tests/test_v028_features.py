@@ -225,7 +225,7 @@ def test_config_flow_and_options_flow_weather_options(base_config):
 
         opt_input = dict(user_input)
         opt_input[CONF_OFF_PEAK_COMFORT_MARGIN] = 0.25
-        res_opt = await options_flow.async_step_init(opt_input)
+        res_opt = await options_flow.async_step_strategy(opt_input)
         assert res_opt["type"] == "create_entry"
         assert res_opt["data"][CONF_OFF_PEAK_COMFORT_MARGIN] == 0.25
 
