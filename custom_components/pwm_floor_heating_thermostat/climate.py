@@ -82,6 +82,7 @@ from .const import (
     ATTR_WEATHER_OUTAGE_FALLBACK_ACTIVE,
     AUTO_CALIBRATE_MAX_DEVIATION,
     AUTO_CALIBRATE_MIN_SAMPLES,
+    CONF_ACTIVE_MODEL,
     CONF_AUTO_CALIBRATE_DEAD_TIME,
     CONF_AUTO_CALIBRATE_HEAT_LOSS,
     CONF_AWAY_TEMP,
@@ -112,8 +113,14 @@ from .const import (
     CONF_POST_AIRING_RECOVERY_MINUTES,
     CONF_POST_AIRING_RECOVERY_TOLERANCE,
     CONF_POWER_WATTS,
+    CONF_RC2_A,
+    CONF_RC2_B,
+    CONF_RC2_K_EXT,
+    CONF_RC2_LOOKAHEAD_HOURS,
+    CONF_RC2_P_CHAUFFE,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
+    CONF_SHADOW_MODELS,
     CONF_STAGGER_DELAY,
     CONF_TARGET_SENSOR,
     CONF_THERMAL_CAPACITY,
@@ -142,6 +149,7 @@ from .const import (
     DECISION_STAGGERED_STARTUP,
     DECISION_THERMAL_RUNAWAY,
     DECISION_WINDOW_OPEN,
+    DEFAULT_ACTIVE_MODEL,
     DEFAULT_AUTO_CALIBRATE_DEAD_TIME,
     DEFAULT_AUTO_CALIBRATE_HEAT_LOSS,
     DEFAULT_AWAY_TEMP,
@@ -192,10 +200,18 @@ from .const import (
     MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K,
     MIN_HEAT_LOSS_RATIO,
     MIN_HEAT_LOSS_WK,
+    MODEL_RC_2NODE,
     MULTI_ZONE_STARTUP_COOLDOWN_SECONDS,
     PEAK_DIFFUSION_PAUSE_MAX_MINUTES,
     WEATHER_FORECAST_CACHE_TTL_SECONDS,
     WINDOW_DERIVATIVE_THRESHOLD,
+)
+from .models import (
+    Gamma1DModel,
+    ModelObservation,
+    ModelSnapshot,
+    Rc2NodeModel,
+    ThermalModelBase,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -428,6 +444,24 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         )
         self._dead_time = float(config.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS))
 
+        # Pluggable thermal model & Shadow observers
+        self._active_model_id: str = str(config.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL))
+        self._rc2_active_model: Rc2NodeModel | None = (
+            self._build_model_instance(MODEL_RC_2NODE, config)  # type: ignore[assignment]
+            if self._active_model_id == MODEL_RC_2NODE
+            else None
+        )
+        shadow_ids = [
+            str(m)
+            for m in (config.get(CONF_SHADOW_MODELS) or [])
+            if str(m) != self._active_model_id
+        ]
+        self._shadow_models: dict[str, ThermalModelBase] = {
+            mid: self._build_model_instance(mid, config)
+            for mid in dict.fromkeys(shadow_ids)
+        }
+        self._shadow_snapshots: dict[str, ModelSnapshot] = {}
+
         # Danfoss compressor safeties
         self._min_cycle_duration = _parse_timedelta(
             config.get(CONF_MIN_CYCLE_DURATION), DEFAULT_MIN_CYCLE, numeric_unit="minutes"
@@ -636,7 +670,63 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             "window_recovery_until": (
                 self._window_recovery_until.isoformat() if self._window_recovery_until else None
             ),
+            "active_model_state": (
+                self._rc2_active_model.dump_state() if self._rc2_active_model is not None else None
+            ),
+            "shadow_models_state": {
+                mid: model.dump_state() for mid, model in self._shadow_models.items()
+            },
         }
+
+    def _build_model_instance(self, model_id: str, config: dict[str, Any]) -> ThermalModelBase:
+        """Instantiate a pluggable thermal model from entry configuration."""
+        if model_id == MODEL_RC_2NODE:
+            has_explicit = all(
+                config.get(k) is not None
+                for k in (CONF_RC2_P_CHAUFFE, CONF_RC2_A, CONF_RC2_B, CONF_RC2_K_EXT)
+            )
+            if has_explicit:
+                return Rc2NodeModel(
+                    p_chauffe=float(config[CONF_RC2_P_CHAUFFE]),
+                    a=float(config[CONF_RC2_A]),
+                    b=float(config[CONF_RC2_B]),
+                    k_ext=float(config[CONF_RC2_K_EXT]),
+                    lookahead_hours=float(config.get(CONF_RC2_LOOKAHEAD_HOURS, self._dead_time)),
+                    power_watts=self._power_watts,
+                    heat_loss_wk=self._heat_loss,
+                )
+            return Rc2NodeModel.from_physical_params(
+                power_watts=self._power_watts,
+                heat_loss_wk=self._heat_loss,
+                thermal_capacity_kwh_k=self._thermal_capacity_kwh_k,
+                dead_time_hours=float(config.get(CONF_RC2_LOOKAHEAD_HOURS, self._dead_time)),
+            )
+        return Gamma1DModel(
+            power_watts=self._power_watts,
+            heat_loss_wk=self._heat_loss,
+            thermal_capacity_kwh_k=self._thermal_capacity_kwh_k,
+            dead_time_hours=self._dead_time,
+            kalata_process_noise=float(config.get(CONF_KALATA_PROCESS_NOISE, DEFAULT_KALATA_PROCESS_NOISE)),
+        )
+
+    def _build_model_observation(self, now: datetime) -> ModelObservation:
+        """Build a standardized ModelObservation from current thermostat state."""
+        heater_on = self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
+        if self._dry_run and self._observed_heater and self.hass is not None:
+            obs_st = self.hass.states.get(self._observed_heater)
+            if obs_st is not None:
+                heater_on = obs_st.state in ("on", "heating")
+        in_rec = self._window_recovery_until is not None and now < self._window_recovery_until
+        out_temp = self._outdoor_temp if not self._outdoor_sensor_stale else None
+        return ModelObservation(
+            now_utc=now,
+            room_temp=self._cur_temp,
+            outdoor_temp=out_temp,
+            heater_active=heater_on,
+            window_open=self._window_open,
+            in_post_airing_recovery=in_rec,
+            outdoor_forecast_hourly=self._weather_forecast_curve or None,
+        )
 
     def _schedule_state_save(self) -> None:
         """Schedule a debounced save of internal model state to disk."""
@@ -755,6 +845,15 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self._window_recovery_until = None
         if self._slab_energy_pulses:
             self._slab_energy_in_transit_kwh = self._compute_slab_energy_in_transit(now)
+
+        if self._rc2_active_model is not None and isinstance(data.get("active_model_state"), dict):
+            self._rc2_active_model.restore_state(data["active_model_state"])
+
+        shadow_states = data.get("shadow_models_state")
+        if isinstance(shadow_states, dict):
+            for mid, smodel in self._shadow_models.items():
+                if isinstance(shadow_states.get(mid), dict):
+                    smodel.restore_state(shadow_states[mid])
 
         today_str = str(dt_util.now().date())
         if data.get("counters_date") == today_str:
@@ -1153,6 +1252,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             ATTR_SLAB_ENERGY_IN_TRANSIT_KWH: round(self._slab_energy_in_transit_kwh, 2),
             ATTR_PLANNED_HEATING_HOURS: round(self._planned_heating_hours, 2),
             ATTR_DEMAND_CURVE_TIER: self._demand_curve_tier,
+            "active_model": self._active_model_id,
+            "shadow_models": list(self._shadow_models.keys()),
             "heating_hours_done_today": round(run_hours, 2),
             "window_detection_active": window_detection_active,
             "window_open_detected": self._window_open,
@@ -1723,6 +1824,30 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._temp_history = [(t, v) for t, v in self._temp_history if t >= cutoff_15m]
 
         self._handle_window_recovery_state(now)
+
+        # Update any passive shadow models configured for parallel comparison
+        if self._shadow_models:
+            shadow_obs = self._build_model_observation(now)
+            for mid, smodel in self._shadow_models.items():
+                self._shadow_snapshots[mid] = smodel.update(shadow_obs)
+
+        # Delegate active observer to RC 2-node model when selected
+        if self._active_model_id == MODEL_RC_2NODE and self._rc2_active_model is not None:
+            active_obs = self._build_model_observation(now)
+            snap = self._rc2_active_model.update(active_obs)
+            self._filtered_temp = snap.filtered_temp
+            self._derivative_smooth = snap.derivative_hourly or 0.0
+            self._temp_derivative = self._derivative_smooth
+            self._temp_projected = snap.projected_temp
+            self._temp_predicted_for_now = snap.predicted_for_now
+            self._model_error = snap.model_error
+            self._model_error_rms = snap.model_error_rms
+            self._slab_power_w = snap.slab_power_w if snap.slab_power_w is not None else 0.0
+            self._heat_loss_power_w = snap.heat_loss_power_w
+            self._residual_power_w = snap.residual_power_w
+            self._observer_last_update = now
+            self._schedule_state_save()
+            return
 
         # Clean filter initialization on first reading (prevents startup spike to 19°C)
         if self._filtered_temp is None or self._observer_last_update is None:

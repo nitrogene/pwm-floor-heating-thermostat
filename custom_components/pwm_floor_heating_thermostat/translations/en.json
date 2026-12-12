@@ -34,11 +34,24 @@
           "post_airing_recovery_tolerance": "Post-Airing Early-Exit Tolerance (°C)",
           "min_cycle_duration": "Minimum Compressor Runtime Lock (minutes)",
           "min_off_cycle_duration": "Minimum Compressor Rest Lock (minutes)",
-          "max_cycles_per_day": "Maximum Compressor Cycles Budget per Day"
+          "max_cycles_per_day": "Maximum Compressor Cycles Budget per Day",
+          "active_model": "Active Thermal Model",
+          "shadow_models": "Shadow Models (passive parallel evaluation)"
         },
         "data_description": {
           "post_airing_recovery_minutes": "Maximum delay (0 to disable) after window closure during which the thermal observer stays frozen so room air can passively re-equilibrate with walls and slab without triggering an unnecessary peak-hour heating cycle.",
           "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C)."
+        }
+      },
+      "rc2_params": {
+        "title": "RC 2-Node Model Parameters",
+        "description": "Fine-tune the 2-node state-space parameters (Slab + Room). Pre-filled defaults are derived from your physical inputs.",
+        "data": {
+          "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
+          "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
+          "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
+          "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)",
+          "rc2_lookahead_hours": "Projection Horizon (hours)"
         }
       }
     },
@@ -92,11 +105,24 @@
           "post_airing_recovery_tolerance": "Post-Airing Early-Exit Tolerance (°C)",
           "min_cycle_duration": "Minimum Compressor Runtime Lock (minutes)",
           "min_off_cycle_duration": "Minimum Compressor Rest Lock (minutes)",
-          "max_cycles_per_day": "Maximum Compressor Cycles Budget per Day"
+          "max_cycles_per_day": "Maximum Compressor Cycles Budget per Day",
+          "active_model": "Active Thermal Model",
+          "shadow_models": "Shadow Models (passive parallel evaluation)"
         },
         "data_description": {
           "post_airing_recovery_minutes": "Maximum delay (0 to disable) after window closure during which the thermal observer stays frozen so room air can passively re-equilibrate with walls and slab without triggering an unnecessary peak-hour heating cycle.",
           "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C)."
+        }
+      },
+      "rc2_params": {
+        "title": "RC 2-Node Model Parameters",
+        "description": "Fine-tune the 2-node state-space parameters (Slab + Room). Pre-filled defaults are derived from your physical inputs.",
+        "data": {
+          "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
+          "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
+          "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
+          "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)",
+          "rc2_lookahead_hours": "Projection Horizon (hours)"
         }
       }
     }
@@ -171,6 +197,14 @@
       },
       "residual_power_w": {
         "name": "Residual thermal power"
+      }
+    }
+  },
+  "selector": {
+    "thermal_model": {
+      "options": {
+        "gamma_1d": "Gamma 1D + Kalata (Legacy v0.6.2)",
+        "rc_2node": "RC 2-Node State-Space (Slab + Room)"
       }
     }
   }

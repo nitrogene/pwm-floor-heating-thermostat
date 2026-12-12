@@ -1,0 +1,342 @@
+"""Unit tests for pluggable thermal models (base, Gamma1DModel, Rc2NodeModel)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from custom_components.pwm_floor_heating_thermostat.models import (
+    MODEL_REGISTRY,
+    Gamma1DModel,
+    ModelObservation,
+    Rc2NodeModel,
+)
+
+
+def test_registry_contains_both_models() -> None:
+    """Both gamma_1d and rc_2node should be registered in MODEL_REGISTRY."""
+    assert "gamma_1d" in MODEL_REGISTRY
+    assert "rc_2node" in MODEL_REGISTRY
+
+
+def test_rc2_predict_trajectory_off_vs_on_without_mutating_state() -> None:
+    """predict_trajectory must differentiate u=0 vs u=1 and never mutate observer state."""
+    model = Rc2NodeModel(
+        p_chauffe=0.88685,
+        a=0.0642,
+        b=0.07704,
+        k_ext=0.02629,
+        lookahead_hours=2.25,
+    )
+    t0 = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+    obs = ModelObservation(
+        now_utc=t0,
+        room_temp=18.8,
+        outdoor_temp=0.0,
+        heater_active=False,
+        window_open=False,
+        in_post_airing_recovery=False,
+    )
+    snap0 = model.update(obs)
+    assert snap0.slab_temp_est is not None
+    slab_before = model.dump_state()["t_slab"]
+
+    traj_off = model.predict_trajectory(obs, horizon_hours=4.0, u_profile=0.0, dt_minutes=5.0)
+    traj_on = model.predict_trajectory(obs, horizon_hours=4.0, u_profile=1.0, dt_minutes=5.0)
+
+    assert len(traj_off) == 48
+    assert len(traj_on) == 48
+    assert traj_on[-1] > traj_off[-1] + 0.3
+    # State must remain untouched by predict_trajectory
+    assert model.dump_state()["t_slab"] == slab_before
+
+
+def test_rc2_observer_tracks_heating_and_persists_state() -> None:
+    """Observer should raise estimated slab temp during heating and round-trip dump/restore."""
+    model = Rc2NodeModel()
+    t0 = datetime(2026, 12, 12, 0, 0, tzinfo=UTC)
+    slab_vals: list[float] = []
+
+    for step in range(36):  # 3 hours at 5-min steps
+        ts = t0 + timedelta(minutes=5 * step)
+        obs = ModelObservation(
+            now_utc=ts,
+            room_temp=18.5 + 0.015 * step,
+            outdoor_temp=0.0,
+            heater_active=True,
+            window_open=False,
+            in_post_airing_recovery=False,
+        )
+        snap = model.update(obs)
+        assert snap.slab_temp_est is not None
+        slab_vals.append(snap.slab_temp_est)
+
+    assert slab_vals[-1] > slab_vals[0] + 1.0
+
+    dumped = model.dump_state()
+    restored = Rc2NodeModel()
+    restored.restore_state(dumped)
+    assert restored.dump_state() == dumped
+
+
+def test_rc2_window_open_skips_rms_pollution() -> None:
+    """Error samples during or shortly after window opening must not pollute 24h RMS."""
+    model = Rc2NodeModel(lookahead_hours=2.0)
+    t0 = datetime(2026, 12, 12, 8, 0, tzinfo=UTC)
+
+    for step in range(25):  # 2h05m pre-window
+        ts = t0 + timedelta(minutes=5 * step)
+        model.update(
+            ModelObservation(
+                now_utc=ts,
+                room_temp=19.0,
+                outdoor_temp=2.0,
+                heater_active=False,
+                window_open=False,
+                in_post_airing_recovery=False,
+            )
+        )
+
+    # Window opens and drops room temperature sharply
+    for step in range(25, 31):
+        ts = t0 + timedelta(minutes=5 * step)
+        snap = model.update(
+            ModelObservation(
+                now_utc=ts,
+                room_temp=17.2,
+                outdoor_temp=2.0,
+                heater_active=False,
+                window_open=True,
+                in_post_airing_recovery=False,
+            )
+        )
+
+    # Shortly after window closes, RMS should remain clean (None or unaffected by -1.8°C drop)
+    snap_after = model.update(
+        ModelObservation(
+            now_utc=t0 + timedelta(minutes=5 * 32),
+            room_temp=17.5,
+            outdoor_temp=2.0,
+            heater_active=False,
+            window_open=False,
+            in_post_airing_recovery=False,
+        )
+    )
+    assert snap_after.model_error_rms is None or snap_after.model_error_rms < 0.3
+    assert snap.filtered_temp == 17.2
+
+
+def test_rc2_from_physical_params_and_forecast_trajectory() -> None:
+    """from_physical_params and outdoor_forecast_hourly should produce valid trajectories."""
+    model = Rc2NodeModel.from_physical_params(
+        power_watts=6500.0,
+        heat_loss_wk=140.0,
+        thermal_capacity_kwh_k=11.0,
+        dead_time_hours=2.25,
+    )
+    t0 = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    forecast = [(t0 + timedelta(hours=h), -4.0) for h in range(1, 5)]
+    obs_cold = ModelObservation(
+        now_utc=t0,
+        room_temp=19.0,
+        outdoor_temp=2.0,
+        heater_active=False,
+        window_open=False,
+        in_post_airing_recovery=False,
+        outdoor_forecast_hourly=forecast,
+    )
+    obs_mild = ModelObservation(
+        now_utc=t0,
+        room_temp=19.0,
+        outdoor_temp=2.0,
+        heater_active=False,
+        window_open=False,
+        in_post_airing_recovery=False,
+        outdoor_forecast_hourly=[(t0 + timedelta(hours=h), 10.0) for h in range(1, 5)],
+    )
+    traj_cold = model.predict_trajectory(obs_cold, horizon_hours=4.0, u_profile=0.0)
+    traj_mild = model.predict_trajectory(obs_mild, horizon_hours=4.0, u_profile=0.0)
+    assert traj_cold[-1] < traj_mild[-1]
+
+
+def test_gamma1d_model_parity_and_trajectory() -> None:
+    """Gamma1DModel should track pulses, compute projections, and round-trip state."""
+    model = Gamma1DModel(
+        power_watts=6500.0,
+        heat_loss_wk=140.0,
+        thermal_capacity_kwh_k=11.0,
+        dead_time_hours=2.25,
+    )
+    t0 = datetime(2026, 12, 12, 0, 0, tzinfo=UTC)
+
+    for step in range(12):  # 1 hour heating
+        ts = t0 + timedelta(minutes=5 * step)
+        snap = model.update(
+            ModelObservation(
+                now_utc=ts,
+                room_temp=18.5,
+                outdoor_temp=0.0,
+                heater_active=True,
+                window_open=False,
+                in_post_airing_recovery=False,
+            )
+        )
+
+    assert snap.slab_energy_in_transit_kwh is not None
+    assert snap.slab_energy_in_transit_kwh > 4.0
+    assert snap.projected_temp is not None
+
+    obs_now = ModelObservation(
+        now_utc=t0 + timedelta(minutes=60),
+        room_temp=18.5,
+        outdoor_temp=0.0,
+        heater_active=False,
+        window_open=False,
+        in_post_airing_recovery=False,
+    )
+    traj_off = model.predict_trajectory(obs_now, horizon_hours=2.25, u_profile=0.0)
+    traj_on = model.predict_trajectory(obs_now, horizon_hours=2.25, u_profile=1.0)
+    assert traj_on[-1] > traj_off[-1]
+
+    dumped = model.dump_state()
+    restored = Gamma1DModel()
+    restored.restore_state(dumped)
+    assert restored.dump_state() == dumped
+
+
+def test_config_flow_two_step_for_rc2_and_one_step_for_gamma() -> None:
+    """Selecting rc_2node (active or shadow) opens step 2 rc2_params; gamma_1d stays 1-step."""
+    import asyncio
+
+    from custom_components.pwm_floor_heating_thermostat.config_flow import (
+        PwmFloorHeatingConfigFlow,
+    )
+    from custom_components.pwm_floor_heating_thermostat.const import (
+        CONF_ACTIVE_MODEL,
+        CONF_HEATER,
+        CONF_OUTDOOR_SENSOR,
+        CONF_RC2_A,
+        CONF_RC2_B,
+        CONF_RC2_K_EXT,
+        CONF_RC2_LOOKAHEAD_HOURS,
+        CONF_RC2_P_CHAUFFE,
+        CONF_SHADOW_MODELS,
+        CONF_TARGET_SENSOR,
+        CONF_WEATHER_ENTITY,
+        MODEL_GAMMA_1D,
+        MODEL_RC_2NODE,
+    )
+
+    async def _run() -> None:
+        flow1 = PwmFloorHeatingConfigFlow()
+        res1 = await flow1.async_step_user(
+            user_input={
+                "name": "Salon",
+                CONF_TARGET_SENSOR: "sensor.temp_salon",
+                CONF_OUTDOOR_SENSOR: "sensor.temp_ext",
+                CONF_WEATHER_ENTITY: "weather.home",
+                CONF_HEATER: "switch.comp_salon",
+                CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
+                CONF_SHADOW_MODELS: [],
+            }
+        )
+        assert res1["type"] == "create_entry"
+
+        flow2 = PwmFloorHeatingConfigFlow()
+        res2 = await flow2.async_step_user(
+            user_input={
+                "name": "Salon",
+                CONF_TARGET_SENSOR: "sensor.temp_salon",
+                CONF_OUTDOOR_SENSOR: "sensor.temp_ext",
+                CONF_WEATHER_ENTITY: "weather.home",
+                CONF_HEATER: "switch.comp_salon",
+                CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
+                CONF_SHADOW_MODELS: [MODEL_RC_2NODE],
+            }
+        )
+        assert res2["type"] == "form"
+        assert res2["step_id"] == "rc2_params"
+
+        res3 = await flow2.async_step_rc2_params(
+            user_input={
+                CONF_RC2_P_CHAUFFE: 0.88,
+                CONF_RC2_A: 0.064,
+                CONF_RC2_B: 0.077,
+                CONF_RC2_K_EXT: 0.026,
+                CONF_RC2_LOOKAHEAD_HOURS: 2.25,
+            }
+        )
+        assert res3["type"] == "create_entry"
+        assert res3["data"][CONF_RC2_P_CHAUFFE] == 0.88
+        assert res3["data"][CONF_SHADOW_MODELS] == [MODEL_RC_2NODE]
+
+    asyncio.run(_run())
+
+
+def test_thermostat_runs_shadow_rc2_and_exposes_shadow_sensors() -> None:
+    """Thermostat with gamma_1d active and rc_2node shadow populates shadow sensors & Store."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from homeassistant.config_entries import MockConfigEntry
+
+    from custom_components.pwm_floor_heating_thermostat.climate import (
+        PwmFloorHeatingThermostat,
+    )
+    from custom_components.pwm_floor_heating_thermostat.const import (
+        CONF_ACTIVE_MODEL,
+        CONF_HEATER,
+        CONF_OUTDOOR_SENSOR,
+        CONF_SHADOW_MODELS,
+        CONF_TARGET_SENSOR,
+        CONF_WEATHER_ENTITY,
+        DOMAIN,
+        MODEL_GAMMA_1D,
+        MODEL_RC_2NODE,
+    )
+    from custom_components.pwm_floor_heating_thermostat.coordinator import (
+        PwmThermostatCoordinator,
+    )
+    from custom_components.pwm_floor_heating_thermostat.sensor import (
+        async_setup_entry as sensor_async_setup_entry,
+    )
+
+    async def _run() -> None:
+        hass = MagicMock()
+        hass.data = {}
+        entry = MockConfigEntry(
+            entry_id="test_salon_entry",
+            title="Salon",
+            data={
+                "name": "Salon",
+                CONF_TARGET_SENSOR: "sensor.temp_salon",
+                CONF_OUTDOOR_SENSOR: "sensor.temp_ext",
+                CONF_WEATHER_ENTITY: "weather.home",
+                CONF_HEATER: "switch.comp_salon",
+                CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
+                CONF_SHADOW_MODELS: [MODEL_RC_2NODE],
+            },
+        )
+        thermostat = PwmFloorHeatingThermostat(hass, {**entry.data}, entry.entry_id)
+        thermostat._cur_temp = 18.8
+        thermostat._outdoor_temp = 1.0
+        thermostat._update_trajectory_projection(datetime(2026, 12, 12, 10, 0, tzinfo=UTC))
+
+        assert MODEL_RC_2NODE in thermostat._shadow_snapshots
+        snap = thermostat._shadow_snapshots[MODEL_RC_2NODE]
+        assert snap.projected_temp is not None
+        assert snap.slab_temp_est is not None
+
+        persisted = thermostat._build_persisted_state()
+        assert MODEL_RC_2NODE in persisted["shadow_models_state"]
+
+        # Verify dynamic shadow sensors are added by sensor.py
+        coord = PwmThermostatCoordinator(hass, entry)
+        coord.register_thermostat(thermostat)
+        hass.data[DOMAIN] = {entry.entry_id: coord}
+        added: list = []
+        await sensor_async_setup_entry(hass, entry, added.extend)
+        keys = [e.entity_description.key for e in added]
+        assert "shadow_rc_2node_projected_temp" in keys
+        assert "shadow_rc_2node_slab_temp_est" in keys
+
+    asyncio.run(_run())

@@ -35,11 +35,24 @@
           "post_airing_recovery_tolerance": "Tolérance de sortie anticipée post-aération (°C)",
           "min_cycle_duration": "Durée minimale de marche compresseur (minutes)",
           "min_off_cycle_duration": "Durée minimale de repos compresseur (minutes)",
-          "max_cycles_per_day": "Budget maximal de cycles compresseur par jour"
+          "max_cycles_per_day": "Budget maximal de cycles compresseur par jour",
+          "active_model": "Modèle thermique actif",
+          "shadow_models": "Modèles Shadow (observation passive en parallèle)"
         },
         "data_description": {
           "post_airing_recovery_minutes": "Délai maximal (0 pour désactiver) après la fermeture de fenêtre pendant lequel l'observateur reste figé pour laisser l'air se rééquilibrer avec les murs et la dalle sans déclencher de cycle inutile en Heures Pleines.",
           "post_airing_recovery_tolerance": "Écart maximal par rapport à la température d'avant aération permettant de terminer la phase de stabilisation plus tôt dès que la pièce a récupéré (ex. 0,2 °C)."
+        }
+      },
+      "rc2_params": {
+        "title": "Paramètres du modèle RC 2 nœuds",
+        "description": "Ajustez les paramètres d espace d état (Dalle + Pièce). Les valeurs par défaut sont dérivées de vos paramètres physiques.",
+        "data": {
+          "rc2_p_chauffe": "Taux de chauffe dalle p_chauffe (°C/h)",
+          "rc2_a": "Couplage dalle -> pièce a (h⁻¹)",
+          "rc2_b": "Couplage pièce -> dalle b (h⁻¹)",
+          "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)",
+          "rc2_lookahead_hours": "Horizon de projection (heures)"
         }
       }
     },
@@ -93,11 +106,24 @@
           "post_airing_recovery_tolerance": "Tolérance de sortie anticipée post-aération (°C)",
           "min_cycle_duration": "Durée minimale de marche compresseur (minutes)",
           "min_off_cycle_duration": "Durée minimale de repos compresseur (minutes)",
-          "max_cycles_per_day": "Budget maximal de cycles compresseur par jour"
+          "max_cycles_per_day": "Budget maximal de cycles compresseur par jour",
+          "active_model": "Modèle thermique actif",
+          "shadow_models": "Modèles Shadow (observation passive en parallèle)"
         },
         "data_description": {
           "post_airing_recovery_minutes": "Délai maximal (0 pour désactiver) après la fermeture de fenêtre pendant lequel l'observateur reste figé pour laisser l'air se rééquilibrer avec les murs et la dalle sans déclencher de cycle inutile en Heures Pleines.",
           "post_airing_recovery_tolerance": "Écart maximal par rapport à la température d'avant aération permettant de terminer la phase de stabilisation plus tôt dès que la pièce a récupéré (ex. 0,2 °C)."
+        }
+      },
+      "rc2_params": {
+        "title": "Paramètres du modèle RC 2 nœuds",
+        "description": "Ajustez les paramètres d espace d état (Dalle + Pièce). Les valeurs par défaut sont dérivées de vos paramètres physiques.",
+        "data": {
+          "rc2_p_chauffe": "Taux de chauffe dalle p_chauffe (°C/h)",
+          "rc2_a": "Couplage dalle -> pièce a (h⁻¹)",
+          "rc2_b": "Couplage pièce -> dalle b (h⁻¹)",
+          "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)",
+          "rc2_lookahead_hours": "Horizon de projection (heures)"
         }
       }
     }
@@ -232,6 +258,14 @@
             "name": "Heures Creuses actives"
           }
         }
+      }
+    }
+  },
+  "selector": {
+    "thermal_model": {
+      "options": {
+        "gamma_1d": "Gamma 1D + Kalata (Historique v0.6.2)",
+        "rc_2node": "RC 2 Nœuds (Dalle + Pièce)"
       }
     }
   }

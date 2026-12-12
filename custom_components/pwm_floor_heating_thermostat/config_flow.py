@@ -18,6 +18,8 @@ except ImportError:
 from homeassistant.helpers import selector
 
 from .const import (
+    AVAILABLE_THERMAL_MODELS,
+    CONF_ACTIVE_MODEL,
     CONF_AUTO_CALIBRATE_DEAD_TIME,
     CONF_AUTO_CALIBRATE_HEAT_LOSS,
     CONF_AWAY_TEMP,
@@ -47,8 +49,14 @@ from .const import (
     CONF_POST_AIRING_RECOVERY_MINUTES,
     CONF_POST_AIRING_RECOVERY_TOLERANCE,
     CONF_POWER_WATTS,
+    CONF_RC2_A,
+    CONF_RC2_B,
+    CONF_RC2_K_EXT,
+    CONF_RC2_LOOKAHEAD_HOURS,
+    CONF_RC2_P_CHAUFFE,
     CONF_RULE_B_MIN_THRESHOLD,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
+    CONF_SHADOW_MODELS,
     CONF_TARGET_SENSOR,
     CONF_THERMAL_CAPACITY,
     CONF_THERMAL_RUNAWAY_DERIVATIVE,
@@ -56,6 +64,7 @@ from .const import (
     CONF_WINDOW_DETECTION,
     CONF_WINDOW_DETECTION_SENSOR,
     CONF_WINDOW_SENSOR,
+    DEFAULT_ACTIVE_MODEL,
     DEFAULT_AUTO_CALIBRATE_DEAD_TIME,
     DEFAULT_AUTO_CALIBRATE_HEAT_LOSS,
     DEFAULT_AWAY_TEMP,
@@ -83,9 +92,99 @@ from .const import (
     DEFAULT_THERMAL_RUNAWAY_DERIVATIVE,
     DEFAULT_WINDOW_DETECTION,
     DOMAIN,
+    MODEL_RC_2NODE,
 )
+from .models.rc_2node import Rc2NodeModel
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _needs_rc2_step(data: dict[str, Any]) -> bool:
+    """Return True if RC 2-node model is selected as active or shadow."""
+    active = data.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL)
+    shadows = data.get(CONF_SHADOW_MODELS) or []
+    return active == MODEL_RC_2NODE or MODEL_RC_2NODE in shadows
+
+
+def _build_rc2_schema(defaults_src: dict[str, Any]) -> vol.Schema:
+    """Build schema for RC 2-node parameters with physical defaults."""
+    derived = Rc2NodeModel.from_physical_params(
+        power_watts=float(defaults_src.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS)),
+        heat_loss_wk=float(defaults_src.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS)),
+        thermal_capacity_kwh_k=float(
+            defaults_src.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)
+        ),
+        dead_time_hours=float(defaults_src.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS)),
+    )
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_RC2_P_CHAUFFE,
+                default=float(defaults_src.get(CONF_RC2_P_CHAUFFE, round(derived._p_chauffe, 5))),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.05,
+                    max=10.0,
+                    step=0.0001,
+                    unit_of_measurement="°C/h",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_RC2_A,
+                default=float(defaults_src.get(CONF_RC2_A, round(derived._a, 5))),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.005,
+                    max=2.0,
+                    step=0.0001,
+                    unit_of_measurement="h⁻¹",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_RC2_B,
+                default=float(defaults_src.get(CONF_RC2_B, round(derived._b, 5))),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.005,
+                    max=5.0,
+                    step=0.0001,
+                    unit_of_measurement="h⁻¹",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_RC2_K_EXT,
+                default=float(defaults_src.get(CONF_RC2_K_EXT, round(derived._k_ext, 5))),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.001,
+                    max=1.0,
+                    step=0.0001,
+                    unit_of_measurement="h⁻¹",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_RC2_LOOKAHEAD_HOURS,
+                default=float(
+                    defaults_src.get(
+                        CONF_RC2_LOOKAHEAD_HOURS,
+                        defaults_src.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS),
+                    )
+                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.5,
+                    max=8.0,
+                    step=0.25,
+                    unit_of_measurement="h",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+        }
+    )
 
 
 class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -121,11 +220,32 @@ class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured()
 
                 title = user_input.get(CONF_NAME, DEFAULT_NAME)
+                if _needs_rc2_step(user_input):
+                    self._pending_data = dict(user_input)
+                    self._pending_title = title
+                    return await self.async_step_rc2_params()
                 return self.async_create_entry(title=title, data=user_input)
 
         data_schema = vol.Schema(
             {
                 vol.Required(CONF_NAME, default=DEFAULT_NAME): selector.TextSelector(),
+                vol.Optional(
+                    CONF_ACTIVE_MODEL, default=DEFAULT_ACTIVE_MODEL
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_THERMAL_MODELS,
+                        translation_key="thermal_model",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(CONF_SHADOW_MODELS, default=[]): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_THERMAL_MODELS,
+                        translation_key="thermal_model",
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.LIST,
+                    )
+                ),
                 vol.Required(CONF_TARGET_SENSOR): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain=["sensor"])
                 ),
@@ -365,6 +485,21 @@ class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_rc2_params(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure RC 2-node thermal model parameters."""
+        pending = getattr(self, "_pending_data", {})
+        title = getattr(self, "_pending_title", DEFAULT_NAME)
+        if user_input is not None:
+            merged = {**pending, **user_input}
+            return self.async_create_entry(title=title, data=merged)
+
+        return self.async_show_form(
+            step_id="rc2_params",
+            data_schema=_build_rc2_schema(pending),
+        )
+
     @staticmethod
     @callback
     def async_get_options_flow(
@@ -395,13 +530,37 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> OptionsFlowResult:
         """Manage the options."""
-        if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
-
         curr = {**self.config_entry.data, **self.config_entry.options}
+        if user_input is not None:
+            if _needs_rc2_step(user_input):
+                self._pending_options = {**curr, **user_input}
+                self._submitted_init = dict(user_input)
+                return await self.async_step_rc2_params()
+            return self.async_create_entry(title="", data=user_input)
 
         options_schema = vol.Schema(
             {
+                vol.Optional(
+                    CONF_ACTIVE_MODEL,
+                    default=curr.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_THERMAL_MODELS,
+                        translation_key="thermal_model",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_SHADOW_MODELS,
+                    default=list(curr.get(CONF_SHADOW_MODELS, [])),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_THERMAL_MODELS,
+                        translation_key="thermal_model",
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.LIST,
+                    )
+                ),
                 vol.Required(
                     CONF_DRY_RUN,
                     default=curr.get(CONF_DRY_RUN, DEFAULT_DRY_RUN),
@@ -838,3 +997,17 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         )
 
         return self.async_show_form(step_id="init", data_schema=options_schema)
+
+    async def async_step_rc2_params(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Manage RC 2-node thermal model parameters."""
+        pending = getattr(self, "_pending_options", {})
+        submitted = getattr(self, "_submitted_init", {})
+        if user_input is not None:
+            return self.async_create_entry(title="", data={**submitted, **user_input})
+
+        return self.async_show_form(
+            step_id="rc2_params",
+            data_schema=_build_rc2_schema(pending),
+        )
