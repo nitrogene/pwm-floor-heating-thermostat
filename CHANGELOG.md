@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.7.1] - 2026-12-12
+
+### Fixed
+- **RC 2-Node `NumberSelector` Step Validation (`400: Bad Request`)**: Changed `step=0.0001` to `step="any"` on `rc2_p_chauffe`, `rc2_a`, `rc2_b`, and `rc2_k_ext` in `_build_rc2_schema()` (`config_flow.py`), fixing Home Assistant's `NumberSelector` schema rejection (`step < 1e-3`) when opening `model_params` or `rc2_params`.
+
+---
+
 ## [0.7.0] - 2026-12-12
 
 ### Added

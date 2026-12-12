@@ -125,7 +125,7 @@ def _build_rc2_schema(defaults_src: dict[str, Any]) -> vol.Schema:
                 selector.NumberSelectorConfig(
                     min=0.05,
                     max=10.0,
-                    step=0.0001,
+                    step="any",
                     unit_of_measurement="°C/h",
                     mode=selector.NumberSelectorMode.BOX,
                 )
@@ -137,7 +137,7 @@ def _build_rc2_schema(defaults_src: dict[str, Any]) -> vol.Schema:
                 selector.NumberSelectorConfig(
                     min=0.005,
                     max=2.0,
-                    step=0.0001,
+                    step="any",
                     unit_of_measurement="h⁻¹",
                     mode=selector.NumberSelectorMode.BOX,
                 )
@@ -149,7 +149,7 @@ def _build_rc2_schema(defaults_src: dict[str, Any]) -> vol.Schema:
                 selector.NumberSelectorConfig(
                     min=0.005,
                     max=5.0,
-                    step=0.0001,
+                    step="any",
                     unit_of_measurement="h⁻¹",
                     mode=selector.NumberSelectorMode.BOX,
                 )
@@ -161,7 +161,7 @@ def _build_rc2_schema(defaults_src: dict[str, Any]) -> vol.Schema:
                 selector.NumberSelectorConfig(
                     min=0.001,
                     max=1.0,
-                    step=0.0001,
+                    step="any",
                     unit_of_measurement="h⁻¹",
                     mode=selector.NumberSelectorMode.BOX,
                 )
