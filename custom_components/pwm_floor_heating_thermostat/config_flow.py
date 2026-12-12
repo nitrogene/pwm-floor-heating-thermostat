@@ -15,6 +15,7 @@ try:
 except ImportError:
     from homeassistant.data_entry_flow import FlowResult as ConfigFlowResult  # type: ignore[assignment]
     from homeassistant.data_entry_flow import FlowResult as OptionsFlowResult  # type: ignore[assignment]
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 
 from .const import (
@@ -566,7 +567,13 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         curr = {**self.config_entry.data, **self.config_entry.options}
         choice = getattr(self, "_pending_model_choice", {})
         if user_input is not None:
-            return self._save_merged_options({**choice, **user_input})
+            flat_input: dict[str, Any] = {}
+            for key, val in user_input.items():
+                if isinstance(val, dict):
+                    flat_input.update(val)
+                else:
+                    flat_input[key] = val
+            return self._save_merged_options({**choice, **flat_input})
 
         merged_ctx = {**curr, **choice}
         active = merged_ctx.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL)
@@ -574,114 +581,106 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         use_gamma = active == MODEL_GAMMA_1D or MODEL_GAMMA_1D in shadows
         use_rc2 = active == MODEL_RC_2NODE or MODEL_RC_2NODE in shadows
 
-        fields: dict[Any, Any] = {
-            vol.Required(
-                CONF_POWER_WATTS,
-                default=float(merged_ctx.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS)),
-            ): selector.NumberSelector(
-                selector.NumberSelectorConfig(
-                    min=500.0,
-                    max=30000.0,
-                    step=10.0,
-                    unit_of_measurement="W",
-                    mode=selector.NumberSelectorMode.BOX,
-                )
-            ),
-        }
+        fields: dict[Any, Any] = {}
 
         if use_gamma:
-            fields.update(
-                {
-                    vol.Required(
-                        CONF_HEAT_LOSS,
-                        default=float(merged_ctx.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS)),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=1.0,
-                            max=300.0,
-                            step=0.1,
-                            unit_of_measurement="W/K",
-                            mode=selector.NumberSelectorMode.BOX,
+            gamma_fields: dict[Any, Any] = {
+                vol.Required(
+                    CONF_HEAT_LOSS,
+                    default=float(merged_ctx.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS)),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=1.0,
+                        max=300.0,
+                        step=0.1,
+                        unit_of_measurement="W/K",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_THERMAL_CAPACITY,
+                    default=float(
+                        merged_ctx.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0.5,
+                        max=30.0,
+                        step=0.1,
+                        unit_of_measurement="kWh/K",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_DEAD_TIME,
+                    default=float(merged_ctx.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS)),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0.5,
+                        max=10.0,
+                        step=0.25,
+                        unit_of_measurement="h",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_KALATA_PROCESS_NOISE,
+                    default=float(
+                        merged_ctx.get(CONF_KALATA_PROCESS_NOISE, DEFAULT_KALATA_PROCESS_NOISE)
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0.001,
+                        max=0.100,
+                        step=0.001,
+                        unit_of_measurement="(°C/h)²/h",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_AUTO_CALIBRATE_HEAT_LOSS,
+                    default=bool(
+                        merged_ctx.get(
+                            CONF_AUTO_CALIBRATE_HEAT_LOSS, DEFAULT_AUTO_CALIBRATE_HEAT_LOSS
                         )
                     ),
-                    vol.Required(
-                        CONF_THERMAL_CAPACITY,
-                        default=float(
-                            merged_ctx.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)
-                        ),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0.5,
-                            max=30.0,
-                            step=0.1,
-                            unit_of_measurement="kWh/K",
-                            mode=selector.NumberSelectorMode.BOX,
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
+                    default=int(
+                        merged_ctx.get(
+                            CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
+                            DEFAULT_HEAT_LOSS_CONFIDENCE_SAMPLES,
                         )
                     ),
-                    vol.Required(
-                        CONF_DEAD_TIME,
-                        default=float(merged_ctx.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS)),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0.5,
-                            max=10.0,
-                            step=0.25,
-                            unit_of_measurement="h",
-                            mode=selector.NumberSelectorMode.BOX,
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=3,
+                        max=100,
+                        step=1,
+                        unit_of_measurement="samples",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_AUTO_CALIBRATE_DEAD_TIME,
+                    default=bool(
+                        merged_ctx.get(
+                            CONF_AUTO_CALIBRATE_DEAD_TIME, DEFAULT_AUTO_CALIBRATE_DEAD_TIME
                         )
                     ),
-                    vol.Required(
-                        CONF_KALATA_PROCESS_NOISE,
-                        default=float(
-                            merged_ctx.get(CONF_KALATA_PROCESS_NOISE, DEFAULT_KALATA_PROCESS_NOISE)
-                        ),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0.001,
-                            max=0.100,
-                            step=0.001,
-                            unit_of_measurement="(°C/h)²/h",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                    vol.Required(
-                        CONF_AUTO_CALIBRATE_HEAT_LOSS,
-                        default=bool(
-                            merged_ctx.get(
-                                CONF_AUTO_CALIBRATE_HEAT_LOSS, DEFAULT_AUTO_CALIBRATE_HEAT_LOSS
-                            )
-                        ),
-                    ): selector.BooleanSelector(),
-                    vol.Required(
-                        CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                        default=int(
-                            merged_ctx.get(
-                                CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                                DEFAULT_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                            )
-                        ),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=3,
-                            max=100,
-                            step=1,
-                            unit_of_measurement="samples",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                    vol.Required(
-                        CONF_AUTO_CALIBRATE_DEAD_TIME,
-                        default=bool(
-                            merged_ctx.get(
-                                CONF_AUTO_CALIBRATE_DEAD_TIME, DEFAULT_AUTO_CALIBRATE_DEAD_TIME
-                            )
-                        ),
-                    ): selector.BooleanSelector(),
-                }
+                ): selector.BooleanSelector(),
+            }
+            fields[vol.Required(MODEL_GAMMA_1D)] = section(
+                vol.Schema(gamma_fields),
+                {"collapsed": False},
             )
 
         if use_rc2:
-            fields.update(_build_rc2_schema(merged_ctx).schema)
+            fields[vol.Required(MODEL_RC_2NODE)] = section(
+                _build_rc2_schema(merged_ctx),
+                {"collapsed": False},
+            )
 
         return self.async_show_form(step_id="model_params", data_schema=vol.Schema(fields))
 
@@ -1030,6 +1029,18 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                     description={"suggested_value": curr.get(CONF_HEATER)},
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain=["switch", "climate", "input_boolean"])
+                ),
+                vol.Required(
+                    CONF_POWER_WATTS,
+                    default=float(curr.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS)),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=500.0,
+                        max=30000.0,
+                        step=10.0,
+                        unit_of_measurement="W",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
                 ),
                 vol.Required(
                     CONF_DRY_RUN,

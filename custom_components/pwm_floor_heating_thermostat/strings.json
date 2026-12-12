@@ -78,19 +78,28 @@
       "model_params": {
         "title": "Thermal Model Parameters",
         "description": "Fine-tune the physical parameters of the selected thermal model(s).",
-        "data": {
-          "power_watts": "Thermal Power (W)",
-          "heat_loss_wk": "Baseline / Initial Heat Loss Coefficient H (W/K)",
-          "thermal_capacity_kwh_k": "Zone Thermal Capacity C_eff (kWh/K)",
-          "dead_time_hours": "Slab Dead Time (hours)",
-          "kalata_process_noise": "Kalata Filter Process Noise q_proc ((°C/h)²/h)",
-          "auto_calibrate_heat_loss": "Mode B Auto-Adaptation of Heat Loss H",
-          "heat_loss_confidence_samples": "Mode B Confidence Samples for Direct Application",
-          "auto_calibrate_dead_time": "Mode B Auto-Adaptation of Dead Time Theta",
-          "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
-          "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
-          "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
-          "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)"
+        "sections": {
+          "gamma_1d": {
+            "name": "Gamma 1D + Kalata (Legacy)",
+            "data": {
+              "heat_loss_wk": "Baseline / Initial Heat Loss Coefficient H (W/K)",
+              "thermal_capacity_kwh_k": "Zone Thermal Capacity C_eff (kWh/K)",
+              "dead_time_hours": "Slab Dead Time (hours)",
+              "kalata_process_noise": "Kalata Filter Process Noise q_proc ((°C/h)²/h)",
+              "auto_calibrate_heat_loss": "Mode B Auto-Adaptation of Heat Loss H",
+              "heat_loss_confidence_samples": "Mode B Confidence Samples for Direct Application",
+              "auto_calibrate_dead_time": "Mode B Auto-Adaptation of Dead Time Theta"
+            }
+          },
+          "rc_2node": {
+            "name": "RC 2-Node (Slab + Room)",
+            "data": {
+              "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
+              "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
+              "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
+              "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)"
+            }
+          }
         }
       },
       "strategy": {
@@ -139,7 +148,8 @@
           "weather_entity": "Weather Service Entity (24h hourly forecast)",
           "heater": "Heater Switch / Actuator",
           "dry_run": "Simulation Mode (no physical switching)",
-          "observed_heater": "Observed Physical Heater"
+          "observed_heater": "Observed Physical Heater",
+          "power_watts": "Thermal Power (W)"
         }
       }
     }

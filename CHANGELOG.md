@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.7.2] - 2026-12-12
+
+### Changed
+- **Collapsible Model Sections in `OptionsFlow`**: Wrapped `Gamma 1D` and `RC 2-Node` fields in Home Assistant `section()` blocks inside `model_params`, showing only sections for the selected active/shadow models while keeping flat option storage.
+- **Hardware Power Moved to Wiring Menu**: Moved `power_watts` (*Thermal Power (W)*) from `model_params` to `wiring` (`4. Hardware Wiring & Simulation`) alongside the physical heater relay.
+
+---
+
 ## [0.7.1] - 2026-12-12
 
 ### Fixed

@@ -88,19 +88,28 @@
       "model_params": {
         "title": "Paramètres du modèle thermique",
         "description": "Ajustez les paramètres physiques du ou des modèles thermiques sélectionnés.",
-        "data": {
-          "power_watts": "Puissance thermique utile (W)",
-          "heat_loss_wk": "Déperditions de référence (valeur initiale) H (W/K)",
-          "thermal_capacity_kwh_k": "Capacité thermique de la zone C_eff (kWh/K)",
-          "dead_time_hours": "Temps mort de dalle (heures)",
-          "kalata_process_noise": "Bruit de processus Kalata q_proc ((°C/h)²/h)",
-          "auto_calibrate_heat_loss": "Auto-adaptation douce du coefficient H (Mode B)",
-          "heat_loss_confidence_samples": "Seuil d'échantillons Mode B pour application directe sans frein",
-          "auto_calibrate_dead_time": "Auto-adaptation douce du temps mort Thêta (Mode B)",
-          "rc2_p_chauffe": "Taux de chauffe dalle p_chauffe (°C/h)",
-          "rc2_a": "Couplage dalle -> pièce a (h⁻¹)",
-          "rc2_b": "Couplage pièce -> dalle b (h⁻¹)",
-          "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)"
+        "sections": {
+          "gamma_1d": {
+            "name": "Gamma 1D + Kalata (Historique)",
+            "data": {
+              "heat_loss_wk": "Déperditions de référence (valeur initiale) H (W/K)",
+              "thermal_capacity_kwh_k": "Capacité thermique de la zone C_eff (kWh/K)",
+              "dead_time_hours": "Temps mort de dalle (heures)",
+              "kalata_process_noise": "Bruit de processus Kalata q_proc ((°C/h)²/h)",
+              "auto_calibrate_heat_loss": "Auto-adaptation douce du coefficient H (Mode B)",
+              "heat_loss_confidence_samples": "Seuil d'échantillons Mode B pour application directe sans frein",
+              "auto_calibrate_dead_time": "Auto-adaptation douce du temps mort Thêta (Mode B)"
+            }
+          },
+          "rc_2node": {
+            "name": "RC 2 Nœuds (Dalle + Pièce)",
+            "data": {
+              "rc2_p_chauffe": "Taux de chauffe dalle p_chauffe (°C/h)",
+              "rc2_a": "Couplage dalle -> pièce a (h⁻¹)",
+              "rc2_b": "Couplage pièce -> dalle b (h⁻¹)",
+              "rc2_k_ext": "Coefficient de perte extérieure k_ext (h⁻¹)"
+            }
+          }
         }
       },
       "strategy": {
@@ -149,7 +158,8 @@
           "weather_entity": "Entité service météo (prévisions horaires 24h)",
           "heater": "Actionneur / Relais de chauffe piloté",
           "dry_run": "Mode Simulation (sans commande physique)",
-          "observed_heater": "Actionneur physique observé"
+          "observed_heater": "Actionneur physique observé",
+          "power_watts": "Puissance thermique utile (W)"
         }
       }
     }

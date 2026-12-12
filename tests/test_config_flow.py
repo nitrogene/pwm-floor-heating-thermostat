@@ -211,12 +211,13 @@ def test_options_flow_update_settings():
 
         handler = PwmFloorHeatingOptionsFlowHandler(entry)
 
-        # Update wiring category (dry_run -> False)
+        # Update wiring category (dry_run -> False, power_watts -> 6500.0)
         result_wiring = await handler.async_step_wiring(
-            user_input={CONF_DRY_RUN: False}
+            user_input={CONF_DRY_RUN: False, CONF_POWER_WATTS: 6500.0}
         )
         assert result_wiring["type"] == "create_entry"
         assert result_wiring["data"][CONF_DRY_RUN] is False
+        assert result_wiring["data"][CONF_POWER_WATTS] == 6500.0
         assert result_wiring["data"][CONF_ACTIVE_MODEL] == MODEL_GAMMA_1D
 
         # Update model_select -> model_params
@@ -237,6 +238,10 @@ def test_options_flow_update_settings():
                 side_effect=lambda k, **kw: type("K", (), {"schema": k})(),
             ),
         ):
+            result_wiring_form = await handler.async_step_wiring(user_input=None)
+            wiring_keys = {k.schema for k in result_wiring_form["data_schema"].schema}
+            assert CONF_POWER_WATTS in wiring_keys
+
             result_select = await handler.async_step_model_select(
                 user_input={
                     CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
@@ -247,21 +252,27 @@ def test_options_flow_update_settings():
             assert result_select["step_id"] == "model_params"
 
             schema_keys = {k.schema for k in result_select["data_schema"].schema}
-            assert CONF_HEAT_LOSS in schema_keys
-            assert CONF_RC2_P_CHAUFFE in schema_keys
+            assert MODEL_GAMMA_1D in schema_keys
+            assert MODEL_RC_2NODE in schema_keys
+            assert CONF_POWER_WATTS not in schema_keys
             assert "rc2_lookahead_hours" not in schema_keys
 
         new_model_options = {
-            CONF_HEAT_LOSS: 35.0,
-            CONF_POWER_WATTS: 6500.0,
-            CONF_THERMAL_CAPACITY: 16.0,
-            CONF_DEAD_TIME: 2.5,
+            MODEL_GAMMA_1D: {
+                CONF_HEAT_LOSS: 35.0,
+                CONF_THERMAL_CAPACITY: 16.0,
+                CONF_DEAD_TIME: 2.5,
+            },
+            MODEL_RC_2NODE: {
+                CONF_RC2_P_CHAUFFE: 0.85,
+            },
         }
         result_params = await handler.async_step_model_params(
             user_input=new_model_options
         )
         assert result_params["type"] == "create_entry"
         assert result_params["data"][CONF_HEAT_LOSS] == 35.0
+        assert result_params["data"][CONF_RC2_P_CHAUFFE] == 0.85
         assert result_params["data"][CONF_SHADOW_MODELS] == [MODEL_RC_2NODE]
         assert result_params["data"][CONF_DRY_RUN] is True
 
@@ -308,8 +319,8 @@ def test_options_flow_model_params_filtering():
             assert result["type"] == "form"
             assert result["step_id"] == "model_params"
             schema_keys = {k.schema for k in result["data_schema"].schema}
-            assert CONF_HEAT_LOSS in schema_keys
-            assert CONF_RC2_P_CHAUFFE not in schema_keys
+            assert MODEL_GAMMA_1D in schema_keys
+            assert MODEL_RC_2NODE not in schema_keys
 
     asyncio.run(_test())
 
