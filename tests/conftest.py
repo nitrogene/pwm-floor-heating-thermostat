@@ -340,6 +340,20 @@ class MockConfigFlow:
             "errors": errors or {},
         }
 
+    def async_show_menu(
+        self,
+        *,
+        step_id: str,
+        menu_options: list[str] | dict[str, str],
+        description_placeholders=None,
+    ):
+        return {
+            "type": "menu",
+            "step_id": step_id,
+            "menu_options": menu_options,
+            "description_placeholders": description_placeholders,
+        }
+
 
 class MockOptionsFlow:
     """Mock OptionsFlow for unit testing."""
@@ -356,6 +370,20 @@ class MockOptionsFlow:
             "step_id": step_id,
             "data_schema": data_schema,
             "errors": errors or {},
+        }
+
+    def async_show_menu(
+        self,
+        *,
+        step_id: str,
+        menu_options: list[str] | dict[str, str],
+        description_placeholders=None,
+    ):
+        return {
+            "type": "menu",
+            "step_id": step_id,
+            "menu_options": menu_options,
+            "description_placeholders": description_placeholders,
         }
 
 

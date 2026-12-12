@@ -14,8 +14,8 @@
           "off_peak_end_entity": "Scheduled Off-Peak End Time Entity (input_datetime / sensor)",
           "off_peak_duration_hours": "Off-Peak Window Duration (hours)",
           "off_peak_comfort_margin": "Off-Peak Comfort Ceiling Margin (°C)",
-          "dry_run": "Simulation / Shadow Mode (no physical switching)",
-          "observed_heater": "Observed Physical Heater (for Shadow Mode comparison)",
+          "dry_run": "Simulation Mode (no physical switching)",
+          "observed_heater": "Observed Physical Heater (for Simulation Mode comparison)",
           "heat_loss_wk": "Baseline / Initial Heat Loss Coefficient H (W/K)",
           "power_watts": "Heater Thermal Power (W)",
           "thermal_capacity_kwh_k": "Zone Thermal Capacity C_eff (kWh/K)",
@@ -49,7 +49,7 @@
       "missing_target_sensor": "An ambient temperature sensor is required.",
       "missing_outdoor_sensor": "An outdoor temperature sensor is required.",
       "missing_weather_entity": "A weather forecast entity is required.",
-      "heater_required_unless_dry_run": "A physical heater switch is required when Simulation / Shadow Mode is disabled."
+      "heater_required_unless_dry_run": "A physical heater switch is required when Simulation Mode is disabled."
     },
     "abort": {
       "already_configured": "This thermostat or sensor is already configured."
@@ -59,50 +59,87 @@
     "step": {
       "init": {
         "title": "Thermostat Options",
-        "description": "Tune thermodynamic model parameters and regulation features.",
+        "description": "Choose a configuration category to adjust.",
+        "menu_options": {
+          "model_select": "1. Thermal Models (Active & Shadow)",
+          "strategy": "2. Strategy & Presets (Off-Peak, Comfort, Airing)",
+          "safeties": "3. Compressor Safeties & Watchdogs",
+          "wiring": "4. Hardware Wiring & Simulation"
+        }
+      },
+      "model_select": {
+        "title": "Thermal Models Selection",
+        "description": "Choose the active thermal model driving regulation and optional passive shadow models.",
         "data": {
-          "dry_run": "Simulation / Shadow Mode",
-          "observed_heater": "Observed Physical Heater",
-          "heater": "Heater Switch / Actuator",
+          "active_model": "Active Thermal Model",
+          "shadow_models": "Shadow Models (passive parallel evaluation)"
+        }
+      },
+      "model_params": {
+        "title": "Thermal Model Parameters",
+        "description": "Fine-tune the physical parameters of the selected thermal model(s).",
+        "data": {
+          "power_watts": "Thermal Power (W)",
+          "heat_loss_wk": "Baseline / Initial Heat Loss Coefficient H (W/K)",
+          "thermal_capacity_kwh_k": "Zone Thermal Capacity C_eff (kWh/K)",
+          "dead_time_hours": "Slab Dead Time (hours)",
+          "kalata_process_noise": "Kalata Filter Process Noise q_proc ((°C/h)²/h)",
+          "auto_calibrate_heat_loss": "Mode B Auto-Adaptation of Heat Loss H",
+          "heat_loss_confidence_samples": "Mode B Confidence Samples for Direct Application",
+          "auto_calibrate_dead_time": "Mode B Auto-Adaptation of Dead Time Theta",
+          "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
+          "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
+          "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
+          "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)"
+        }
+      },
+      "strategy": {
+        "title": "Strategy & Presets",
+        "description": "Configure off-peak scheduling, target presets, comfort margins, and airing detection.",
+        "data": {
           "off_peak_start_entity": "Scheduled Off-Peak Start Time Entity (input_datetime / sensor)",
           "off_peak_end_entity": "Scheduled Off-Peak End Time Entity (input_datetime / sensor)",
           "off_peak_duration_hours": "Off-Peak Window Duration (hours)",
           "off_peak_comfort_margin": "Off-Peak Comfort Ceiling Margin (°C)",
-          "heat_loss_wk": "Baseline / Initial Heat Loss Coefficient H (W/K)",
-          "power_watts": "Thermal Power (W)",
-          "thermal_capacity_kwh_k": "Zone Thermal Capacity C_eff (kWh/K)",
-          "dead_time_hours": "Slab Dead Time (hours)",
-          "window_detection": "Airstream / Open Window Detection",
-          "window_sensor": "Physical Window Contact Sensor",
+          "outdoor_precharge_max_temp": "Outdoor Precharge Max Temperature (°C)",
+          "comfort_temp": "Comfort Preset Temperature (°C)",
           "eco_temp": "Eco Preset Temperature (°C)",
           "away_temp": "Away Preset Temperature (°C)",
-          "auto_calibrate_heat_loss": "Mode B Auto-Adaptation of Heat Loss H",
-          "heat_loss_confidence_samples": "Mode B Confidence Samples for Direct Application",
-          "auto_calibrate_dead_time": "Mode B Auto-Adaptation of Dead Time Theta",
-          "peak_max_run_duration": "Peak-Hour Maximum Run Duration (minutes)",
-          "kalata_process_noise": "Kalata Filter Process Noise q_proc ((°C/h)²/h)",
-          "outdoor_precharge_max_temp": "Outdoor Precharge Max Temperature (°C)",
           "comfort_safety_deficit": "Comfort Safety Deficit Threshold (°C)",
           "rule_b_min_threshold": "Rule B Minimum Anticipation Threshold (°C)",
-          "weather_entity": "Weather Service Entity (24h hourly forecast)",
+          "hard_overshoot_margin": "Hard Ambient Overshoot Ceiling Margin (°C)",
+          "window_detection": "Airstream / Open Window Detection",
+          "window_detection_sensor": "Window Detection Master Switch / Sensor",
+          "window_sensor": "Physical Window Contact Sensor",
           "post_airing_recovery_minutes": "Post-Airing Stabilization Duration (minutes)",
-          "post_airing_recovery_tolerance": "Post-Airing Early-Exit Tolerance (°C)",
-          "active_model": "Active Thermal Model",
-          "shadow_models": "Shadow Models (passive parallel evaluation)"
+          "post_airing_recovery_tolerance": "Post-Airing Early-Exit Tolerance (°C)"
         },
         "data_description": {
           "post_airing_recovery_minutes": "Maximum delay (0 to disable) after window closure during which the thermal observer stays frozen so room air can passively re-equilibrate with walls and slab without triggering an unnecessary peak-hour heating cycle.",
           "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C)."
         }
       },
-      "rc2_params": {
-        "title": "RC 2-Node Model Parameters",
-        "description": "Fine-tune the 2-node state-space parameters (Slab + Room). Pre-filled defaults are derived from your physical inputs.",
+      "safeties": {
+        "title": "Compressor Safeties & Watchdogs",
+        "description": "Configure hardware compressor protection timers, cycle budgets, and sensor watchdogs.",
         "data": {
-          "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
-          "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
-          "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
-          "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)"
+          "min_cycle_duration": "Minimum Compressor Runtime Lock (minutes)",
+          "min_off_cycle_duration": "Minimum Compressor Rest Lock (minutes)",
+          "peak_max_run_duration": "Peak-Hour Maximum Run Duration (minutes)",
+          "max_continuous_run_minutes": "Global Maximum Continuous Run Duration (minutes)",
+          "max_cycles_per_day": "Maximum Compressor Cycles Budget per Day",
+          "thermal_runaway_derivative": "Thermal Runaway Derivative Cutoff (°C/h)",
+          "sensor_stale_timeout_minutes": "Ambient Sensor Stale Timeout / Watchdog (minutes)"
+        }
+      },
+      "wiring": {
+        "title": "Hardware Wiring & Simulation",
+        "description": "Configure weather forecast source, physical heater relay, and Simulation Mode.",
+        "data": {
+          "weather_entity": "Weather Service Entity (24h hourly forecast)",
+          "heater": "Heater Switch / Actuator",
+          "dry_run": "Simulation Mode (no physical switching)",
+          "observed_heater": "Observed Physical Heater"
         }
       }
     }
