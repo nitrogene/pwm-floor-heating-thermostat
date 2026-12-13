@@ -141,3 +141,25 @@ def test_gamma1d_tunable_spec_and_resample():
     assert obs[0].heater_active is True
     assert obs[2].heater_active is False
     assert obs[3].room_temp == 19.2
+
+
+def test_gamma1d_tunes_with_fixed_eval_horizon():
+    """Verify Gamma1DModel tunes (H, C_eff, theta) at fixed eval_horizon_hours."""
+    obs = _generate_synthetic_rc2_observations(days=8)
+    m_fixed = Gamma1DModel.from_tunable_params(
+        {"heat_loss_wk": 120.0, "thermal_capacity_kwh_k": 10.0, "dead_time_hours": 1.0},
+        context={"dead_time_hours": 2.25, "power_watts": 6500.0},
+    )
+    assert m_fixed.lookahead_hours == 2.25
+    assert m_fixed._effective_dead_time == 1.0
+
+    res = tune_model(
+        Gamma1DModel,
+        {"heat_loss_wk": 90.0, "thermal_capacity_kwh_k": 8.0, "dead_time_hours": 1.5},
+        context={"dead_time_hours": 2.25, "power_watts": 6500.0, "kalata_process_noise": 0.003},
+        observations=obs,
+        min_days=7,
+        max_iter=35,
+    )
+    assert res.eligibility.eligible is True
+    assert res.rms_before is not None and res.rms_after is not None

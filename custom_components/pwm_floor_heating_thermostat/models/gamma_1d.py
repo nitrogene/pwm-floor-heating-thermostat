@@ -29,6 +29,7 @@ class Gamma1DModel(ThermalModelBase):
         thermal_capacity_kwh_k: float = 4.0,
         dead_time_hours: float = 2.25,
         kalata_process_noise: float = 0.001,
+        eval_horizon_hours: float | None = None,
     ) -> None:
         """Initialize the Gamma 1D model parameters and internal state."""
         self._power_watts = max(100.0, float(power_watts))
@@ -36,6 +37,9 @@ class Gamma1DModel(ThermalModelBase):
         self._thermal_capacity_kwh_k = max(0.5, float(thermal_capacity_kwh_k))
         self._effective_dead_time = max(0.5, float(dead_time_hours))
         self._kalata_process_noise = max(0.0001, float(kalata_process_noise))
+        self._eval_horizon_hours = (
+            max(0.5, float(eval_horizon_hours)) if eval_horizon_hours is not None else None
+        )
 
         # Kalata 1D observer state
         self._filtered_temp: float | None = None
@@ -61,8 +65,12 @@ class Gamma1DModel(ThermalModelBase):
 
     @property
     def lookahead_hours(self) -> float:
-        """Default projection horizon equals effective slab dead time."""
-        return self._effective_dead_time
+        """Default projection horizon equals effective slab dead time (or fixed eval horizon)."""
+        return (
+            self._eval_horizon_hours
+            if self._eval_horizon_hours is not None
+            else self._effective_dead_time
+        )
 
     def _slab_pulse_window_hours(self) -> tuple[float, float, float]:
         """Return (delay_h, tau_diff_h, prune_horizon_h) for the 2nd-order gamma kernel."""
@@ -212,11 +220,12 @@ class Gamma1DModel(ThermalModelBase):
             self._observer_last_update = now
 
         c_eff = self._thermal_capacity_kwh_k
-        e_slab_kwh = self._compute_slab_energy_over_horizon(now, self._effective_dead_time)
+        eval_h = self.lookahead_hours
+        e_slab_kwh = self._compute_slab_energy_over_horizon(now, eval_h)
         if obs.outdoor_temp is not None:
             p_ext_w = self._effective_heat_loss * max(0.0, self._filtered_temp - obs.outdoor_temp)
             self._heat_loss_power_w = round(p_ext_w, 1)
-            e_ext_kwh = (p_ext_w / 1000.0) * self._effective_dead_time
+            e_ext_kwh = (p_ext_w / 1000.0) * eval_h
             p_net_obs_w = c_eff * self._derivative_smooth * 1000.0
             self._residual_power_w = round(p_net_obs_w - (self._slab_power_w - p_ext_w), 1)
         else:
@@ -227,10 +236,10 @@ class Gamma1DModel(ThermalModelBase):
         self._temp_projected = round(self._filtered_temp + ((e_slab_kwh - e_ext_kwh) / c_eff), 2)
         self._projection_history.append((now, self._temp_projected))
 
-        cutoff_proj = now - timedelta(hours=max(4.0, (self._effective_dead_time * 2.0) + 1.0))
+        cutoff_proj = now - timedelta(hours=max(4.0, (eval_h * 2.0) + 1.0))
         self._projection_history = [(t, v) for t, v in self._projection_history if t >= cutoff_proj]
 
-        target_time = now - timedelta(hours=self._effective_dead_time)
+        target_time = now - timedelta(hours=eval_h)
         past_proj: float | None = None
         for i in range(len(self._projection_history) - 1):
             t1, p1 = self._projection_history[i]
@@ -413,8 +422,8 @@ class Gamma1DModel(ThermalModelBase):
         """Return auto-tunable parameter descriptors for Gamma 1D."""
         return (
             TunableParam("heat_loss_wk", "H (W/K)", 5.0, 300.0, "W/K", precision=1),
-            TunableParam("thermal_capacity_kwh_k", "C_eff (kWh/K)", 0.5, 30.0, "kWh/K", precision=2),
-            TunableParam("dead_time_hours", "Dead Time (h)", 0.5, 6.0, "h", precision=2),
+            TunableParam("thermal_capacity_kwh_k", "C_eff (kWh/K)", 1.5, 25.0, "kWh/K", precision=2),
+            TunableParam("dead_time_hours", "Dead Time (h)", 0.75, 4.5, "h", precision=2),
         )
 
     @classmethod
@@ -424,12 +433,14 @@ class Gamma1DModel(ThermalModelBase):
         context: dict[str, Any],
     ) -> Gamma1DModel:
         """Instantiate a clean Gamma1DModel copy from candidate parameters."""
+        fixed_eval_h = float(context.get("dead_time_hours", 2.25))
         return cls(
             power_watts=float(context.get("power_watts", 6500.0)),
             heat_loss_wk=float(params.get("heat_loss_wk", context.get("heat_loss_wk", 60.0))),
             thermal_capacity_kwh_k=float(
                 params.get("thermal_capacity_kwh_k", context.get("thermal_capacity_kwh_k", 4.0))
             ),
-            dead_time_hours=float(params.get("dead_time_hours", context.get("dead_time_hours", 2.25))),
+            dead_time_hours=float(params.get("dead_time_hours", fixed_eval_h)),
             kalata_process_noise=float(context.get("kalata_process_noise", 0.003)),
+            eval_horizon_hours=fixed_eval_h,
         )

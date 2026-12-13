@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.2] - 2026-12-13
+
+### Fixed
+- **Fixed Evaluation Horizon for `Gamma1DModel` Auto-Tune**: Added an optional `eval_horizon_hours` to `Gamma1DModel` (pinned to the room's baseline `dead_time_hours` during `tune_model`), allowing `(heat_loss_wk, thermal_capacity_kwh_k, dead_time_hours)` to be jointly optimized on an honest fixed horizon without collapsing `dead_time_hours` to its lower bound.
+
+---
+
 ## [0.8.1] - 2026-12-13
 
 ### Changed
