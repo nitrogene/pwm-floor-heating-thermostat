@@ -248,10 +248,19 @@ def test_options_flow_update_settings():
                     CONF_SHADOW_MODELS: [MODEL_RC_2NODE],
                 }
             )
-            assert result_select["type"] == "form"
-            assert result_select["step_id"] == "model_params"
+            assert result_select["type"] == "menu"
+            assert result_select["step_id"] == "model_action"
+            assert result_select["menu_options"] == [
+                "model_params",
+                "auto_tune_gamma_1d",
+                "auto_tune_rc_2node",
+            ]
 
-            schema_keys = {k.schema for k in result_select["data_schema"].schema}
+            result_params_form = await handler.async_step_model_params()
+            assert result_params_form["type"] == "form"
+            assert result_params_form["step_id"] == "model_params"
+
+            schema_keys = {k.schema for k in result_params_form["data_schema"].schema}
             assert MODEL_GAMMA_1D in schema_keys
             assert MODEL_RC_2NODE in schema_keys
             assert CONF_POWER_WATTS not in schema_keys
@@ -310,17 +319,90 @@ def test_options_flow_model_params_filtering():
                 side_effect=lambda k, **kw: type("K", (), {"schema": k})(),
             ),
         ):
-            result = await handler.async_step_model_select(
+            result_action = await handler.async_step_model_select(
                 user_input={
                     CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
                     CONF_SHADOW_MODELS: [],
                 }
             )
+            assert result_action["type"] == "menu"
+            assert result_action["menu_options"] == ["model_params", "auto_tune_gamma_1d"]
+
+            result = await handler.async_step_model_params()
             assert result["type"] == "form"
             assert result["step_id"] == "model_params"
             schema_keys = {k.schema for k in result["data_schema"].schema}
             assert MODEL_GAMMA_1D in schema_keys
             assert MODEL_RC_2NODE not in schema_keys
+
+    asyncio.run(_test())
+
+
+def test_options_flow_auto_tune_preview_not_saved_until_submit():
+    """Verify Auto-Tune previews before/after values without saving until user submits."""
+    from custom_components.pwm_floor_heating_thermostat.models.tuner import (
+        EligibilityReport,
+        TuneResult,
+    )
+
+    async def _test():
+        entry = MockConfigEntry(
+            entry_id="test_entry_tune",
+            title="Salon Thermostat",
+            data={
+                CONF_NAME: "Salon Thermostat",
+                CONF_TARGET_SENSOR: "sensor.temp_salon",
+                CONF_OUTDOOR_SENSOR: "sensor.temp_ext",
+            },
+            options={
+                CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
+                CONF_SHADOW_MODELS: [MODEL_RC_2NODE],
+                CONF_RC2_P_CHAUFFE: 0.5,
+            },
+        )
+        handler = PwmFloorHeatingOptionsFlowHandler(entry)
+        handler.hass = MagicMock()
+        handler.hass.async_add_executor_job = AsyncMock(
+            return_value=TuneResult(
+                model_id=MODEL_RC_2NODE,
+                before_params={CONF_RC2_P_CHAUFFE: 0.5},
+                after_params={CONF_RC2_P_CHAUFFE: 0.88685},
+                rms_before=0.45,
+                rms_after=0.22,
+                improved=True,
+                eligibility=EligibilityReport(
+                    eligible=True,
+                    reason_key=None,
+                    days_covered=7.0,
+                    cycle_count=10,
+                    heating_hours=18.0,
+                    mean_delta_t=14.0,
+                    sample_count=2016,
+                ),
+            )
+        )
+
+        await handler.async_step_model_select(
+            user_input={
+                CONF_ACTIVE_MODEL: MODEL_GAMMA_1D,
+                CONF_SHADOW_MODELS: [MODEL_RC_2NODE],
+            }
+        )
+        with patch.object(
+            config_flow_mod,
+            "async_load_history_observations",
+            new=AsyncMock(return_value=[]),
+        ):
+            preview = await handler.async_step_auto_tune_rc_2node()
+
+        assert preview["type"] == "form"
+        assert preview["step_id"] == "model_params"
+        summary = preview["description_placeholders"]["tune_summary"]
+        assert "0.45" in summary
+        assert "0.22" in summary
+        assert "0.88685" in summary
+        # Options must remain unchanged until user explicitly submits
+        assert entry.options[CONF_RC2_P_CHAUFFE] == 0.5
 
     asyncio.run(_test())
 

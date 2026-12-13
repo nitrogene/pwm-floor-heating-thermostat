@@ -10,6 +10,7 @@ from .base import (
     ModelObservation,
     ModelSnapshot,
     ThermalModelBase,
+    TunableParam,
     expand_u_profile,
     resolve_outdoor_series,
 )
@@ -366,3 +367,30 @@ class Rc2NodeModel(ThermalModelBase):
             "model_error": self._model_error,
             "model_error_rms": self._model_error_rms,
         }
+
+    @classmethod
+    def tunable_params(cls) -> tuple[TunableParam, ...]:
+        """Return auto-tunable parameter descriptors for RC 2-Node."""
+        return (
+            TunableParam("rc2_p_chauffe", "p_chauffe", 0.05, 5.0, "°C/h", precision=5),
+            TunableParam("rc2_a", "a", 0.005, 1.5, "h⁻¹", precision=5),
+            TunableParam("rc2_b", "b", 0.005, 3.0, "h⁻¹", precision=5),
+            TunableParam("rc2_k_ext", "k_ext", 0.001, 0.5, "h⁻¹", precision=5),
+        )
+
+    @classmethod
+    def from_tunable_params(
+        cls,
+        params: dict[str, float],
+        context: dict[str, Any],
+    ) -> Rc2NodeModel:
+        """Instantiate a clean Rc2NodeModel copy from candidate parameters."""
+        return cls(
+            p_chauffe=float(params.get("rc2_p_chauffe", context.get("rc2_p_chauffe", 0.88685))),
+            a=float(params.get("rc2_a", context.get("rc2_a", 0.0642))),
+            b=float(params.get("rc2_b", context.get("rc2_b", 0.07704))),
+            k_ext=float(params.get("rc2_k_ext", context.get("rc2_k_ext", 0.02629))),
+            lookahead_hours=float(context.get("dead_time_hours", 2.25)),
+            power_watts=float(context.get("power_watts", 6500.0)),
+            heat_loss_wk=float(context.get("heat_loss_wk", 140.0)),
+        )

@@ -10,6 +10,7 @@ from .base import (
     ModelObservation,
     ModelSnapshot,
     ThermalModelBase,
+    TunableParam,
     expand_u_profile,
     resolve_outdoor_series,
 )
@@ -406,3 +407,29 @@ class Gamma1DModel(ThermalModelBase):
             "model_error": self._model_error,
             "model_error_rms": self._model_error_rms,
         }
+
+    @classmethod
+    def tunable_params(cls) -> tuple[TunableParam, ...]:
+        """Return auto-tunable parameter descriptors for Gamma 1D."""
+        return (
+            TunableParam("heat_loss_wk", "H (W/K)", 5.0, 300.0, "W/K", precision=1),
+            TunableParam("thermal_capacity_kwh_k", "C_eff (kWh/K)", 0.5, 30.0, "kWh/K", precision=2),
+            TunableParam("dead_time_hours", "Dead Time (h)", 0.5, 6.0, "h", precision=2),
+        )
+
+    @classmethod
+    def from_tunable_params(
+        cls,
+        params: dict[str, float],
+        context: dict[str, Any],
+    ) -> Gamma1DModel:
+        """Instantiate a clean Gamma1DModel copy from candidate parameters."""
+        return cls(
+            power_watts=float(context.get("power_watts", 6500.0)),
+            heat_loss_wk=float(params.get("heat_loss_wk", context.get("heat_loss_wk", 60.0))),
+            thermal_capacity_kwh_k=float(
+                params.get("thermal_capacity_kwh_k", context.get("thermal_capacity_kwh_k", 4.0))
+            ),
+            dead_time_hours=float(params.get("dead_time_hours", context.get("dead_time_hours", 2.25))),
+            kalata_process_noise=float(context.get("kalata_process_noise", 0.003)),
+        )

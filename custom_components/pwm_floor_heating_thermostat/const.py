@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-INTEGRATION_VERSION = "0.7.2"
+INTEGRATION_VERSION = "0.8.0"
 
 
 def get_integration_version() -> str:
@@ -240,3 +240,7 @@ DEFAULT_RC2_P_CHAUFFE = 0.88685
 DEFAULT_RC2_A = 0.0642
 DEFAULT_RC2_B = 0.07704
 DEFAULT_RC2_K_EXT = 0.02629
+
+# Shared model auto-tuning
+CONF_AUTO_TUNE_MIN_DAYS = "auto_tune_min_days"
+DEFAULT_AUTO_TUNE_MIN_DAYS = 7

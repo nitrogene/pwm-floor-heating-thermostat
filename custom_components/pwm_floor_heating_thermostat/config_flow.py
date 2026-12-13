@@ -21,8 +21,7 @@ from homeassistant.helpers import selector
 from .const import (
     AVAILABLE_THERMAL_MODELS,
     CONF_ACTIVE_MODEL,
-    CONF_AUTO_CALIBRATE_DEAD_TIME,
-    CONF_AUTO_CALIBRATE_HEAT_LOSS,
+    CONF_AUTO_TUNE_MIN_DAYS,
     CONF_AWAY_TEMP,
     CONF_COMFORT_SAFETY_DEFICIT,
     CONF_COMFORT_TEMP,
@@ -31,7 +30,6 @@ from .const import (
     CONF_ECO_TEMP,
     CONF_HARD_OVERSHOOT_MARGIN,
     CONF_HEAT_LOSS,
-    CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
     CONF_HEATER,
     CONF_KALATA_PROCESS_NOISE,
     CONF_MAX_CONTINUOUS_RUN_MINUTES,
@@ -65,8 +63,7 @@ from .const import (
     CONF_WINDOW_DETECTION_SENSOR,
     CONF_WINDOW_SENSOR,
     DEFAULT_ACTIVE_MODEL,
-    DEFAULT_AUTO_CALIBRATE_DEAD_TIME,
-    DEFAULT_AUTO_CALIBRATE_HEAT_LOSS,
+    DEFAULT_AUTO_TUNE_MIN_DAYS,
     DEFAULT_AWAY_TEMP,
     DEFAULT_COMFORT_SAFETY_DEFICIT,
     DEFAULT_DEAD_TIME_HOURS,
@@ -74,7 +71,6 @@ from .const import (
     DEFAULT_ECO_TEMP,
     DEFAULT_HARD_OVERSHOOT_MARGIN,
     DEFAULT_HEAT_LOSS,
-    DEFAULT_HEAT_LOSS_CONFIDENCE_SAMPLES,
     DEFAULT_KALATA_PROCESS_NOISE,
     DEFAULT_MAX_CONTINUOUS_RUN_MINUTES,
     DEFAULT_MAX_CYCLES,
@@ -95,7 +91,13 @@ from .const import (
     MODEL_GAMMA_1D,
     MODEL_RC_2NODE,
 )
+from .models import MODEL_REGISTRY
 from .models.rc_2node import Rc2NodeModel
+from .models.tuner import (
+    TuneResult,
+    async_load_history_observations,
+    tune_model,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -318,26 +320,6 @@ class PwmFloorHeatingConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     )
                 ),
                 vol.Optional(
-                    CONF_AUTO_CALIBRATE_HEAT_LOSS,
-                    default=DEFAULT_AUTO_CALIBRATE_HEAT_LOSS,
-                ): selector.BooleanSelector(),
-                vol.Optional(
-                    CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                    default=DEFAULT_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=3,
-                        max=100,
-                        step=1,
-                        unit_of_measurement="samples",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    CONF_AUTO_CALIBRATE_DEAD_TIME,
-                    default=DEFAULT_AUTO_CALIBRATE_DEAD_TIME,
-                ): selector.BooleanSelector(),
-                vol.Optional(
                     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
                     default=DEFAULT_SENSOR_STALE_TIMEOUT_MINUTES,
                 ): selector.NumberSelector(
@@ -531,7 +513,9 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         curr = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
             self._pending_model_choice = dict(user_input)
-            return await self.async_step_model_params()
+            self._pending_tune_summary = ""
+            self._pending_tuned_values: dict[str, float] = {}
+            return await self.async_step_model_action()
 
         schema = vol.Schema(
             {
@@ -560,12 +544,131 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         )
         return self.async_show_form(step_id="model_select", data_schema=schema)
 
+    async def async_step_model_action(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 1 (Step 2/3): Choose manual tuning or model auto-tune."""
+        curr = {**self.config_entry.data, **self.config_entry.options}
+        choice = getattr(self, "_pending_model_choice", {})
+        merged_ctx = {**curr, **choice}
+        active = merged_ctx.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL)
+        shadows = merged_ctx.get(CONF_SHADOW_MODELS) or []
+        use_gamma = active == MODEL_GAMMA_1D or MODEL_GAMMA_1D in shadows
+        use_rc2 = active == MODEL_RC_2NODE or MODEL_RC_2NODE in shadows
+
+        menu_options = ["model_params"]
+        if use_gamma:
+            menu_options.append("auto_tune_gamma_1d")
+        if use_rc2:
+            menu_options.append("auto_tune_rc_2node")
+
+        return self.async_show_menu(
+            step_id="model_action",
+            menu_options=menu_options,
+        )
+
+    async def async_step_auto_tune_gamma_1d(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Run shared auto-tuner for Gamma 1D and open review form."""
+        return await self._async_run_auto_tune(MODEL_GAMMA_1D)
+
+    async def async_step_auto_tune_rc_2node(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Run shared auto-tuner for RC 2-Node and open review form."""
+        return await self._async_run_auto_tune(MODEL_RC_2NODE)
+
+    @staticmethod
+    def _format_tune_summary(model_id: str, result: TuneResult) -> str:
+        """Format a Markdown before/after summary for OptionsFlow preview."""
+        elig = result.eligibility
+        if not elig.eligible:
+            reason_map = {
+                "insufficient_days": "Not enough history days collected",
+                "insufficient_cycles": "Not enough compressor ON/OFF cycles (min 3)",
+                "insufficient_heating": "Not enough cumulative heating hours (min 2h)",
+                "insufficient_delta_t": "Outdoor-indoor temperature difference too small (min 4°C)",
+            }
+            reason = reason_map.get(elig.reason_key or "", "Insufficient historical data")
+            return (
+                f"**Auto-Tune ({model_id}) unavailable:** {reason}.\n\n"
+                f"Collected: {elig.days_covered}d, {elig.cycle_count} cycles, "
+                f"{elig.heating_hours}h heating, avg ΔT {elig.mean_delta_t}°C."
+            )
+
+        lines = [
+            f"**Auto-Tune ({model_id})** — {elig.days_covered}d, {elig.cycle_count} cycles, "
+            f"{elig.heating_hours}h heating, avg ΔT {elig.mean_delta_t}°C",
+        ]
+        if result.rms_before is not None and result.rms_after is not None:
+            lines.append(f"**History RMS:** `{result.rms_before}°C` → **`{result.rms_after}°C`**")
+
+        model_cls = MODEL_REGISTRY[model_id]
+        for spec in model_cls.tunable_params():
+            old_v = result.before_params.get(spec.key)
+            new_v = result.after_params.get(spec.key)
+            unit = f" {spec.unit}" if spec.unit else ""
+            lines.append(f"- **{spec.label}**: `{old_v}` → **`{new_v}`**{unit}")
+
+        if not result.improved:
+            lines.append("\n*No significant RMS improvement found; current values kept.*")
+        else:
+            lines.append("\n*Review and click Submit to apply, or close to cancel.*")
+        return "\n".join(lines)
+
+    async def _async_run_auto_tune(self, model_id: str) -> OptionsFlowResult:
+        """Extract recorder history, run shared Nelder-Mead tuner, and preview params."""
+        curr = {**self.config_entry.data, **self.config_entry.options}
+        choice = getattr(self, "_pending_model_choice", {})
+        merged_ctx = {**curr, **choice}
+        min_days = int(merged_ctx.get(CONF_AUTO_TUNE_MIN_DAYS, DEFAULT_AUTO_TUNE_MIN_DAYS))
+        model_cls = MODEL_REGISTRY[model_id]
+
+        observations = await async_load_history_observations(
+            self.hass, merged_ctx, days=max(min_days, 7)
+        )
+        current_params = {
+            spec.key: float(merged_ctx.get(spec.key, spec.min_val))
+            for spec in model_cls.tunable_params()
+        }
+        if model_id == MODEL_RC_2NODE and CONF_RC2_P_CHAUFFE not in merged_ctx:
+            derived = Rc2NodeModel.from_physical_params(
+                power_watts=float(merged_ctx.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS)),
+                heat_loss_wk=float(merged_ctx.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS)),
+                thermal_capacity_kwh_k=float(
+                    merged_ctx.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)
+                ),
+                dead_time_hours=float(merged_ctx.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS)),
+            )
+            current_params = {
+                CONF_RC2_P_CHAUFFE: round(derived._p_chauffe, 5),
+                CONF_RC2_A: round(derived._a, 5),
+                CONF_RC2_B: round(derived._b, 5),
+                CONF_RC2_K_EXT: round(derived._k_ext, 5),
+            }
+
+        result = await self.hass.async_add_executor_job(
+            tune_model,
+            model_cls,
+            current_params,
+            merged_ctx,
+            observations,
+            min_days,
+        )
+        self._pending_tune_summary = self._format_tune_summary(model_id, result)
+        self._pending_tuned_values = (
+            dict(result.after_params) if result.improved else {}
+        )
+        return await self.async_step_model_params()
+
     async def async_step_model_params(
         self, user_input: dict[str, Any] | None = None
     ) -> OptionsFlowResult:
         """Category 1 (Step 2/2): Configure parameters for selected active/shadow models."""
         curr = {**self.config_entry.data, **self.config_entry.options}
         choice = getattr(self, "_pending_model_choice", {})
+        tuned = getattr(self, "_pending_tuned_values", {})
         if user_input is not None:
             flat_input: dict[str, Any] = {}
             for key, val in user_input.items():
@@ -575,7 +678,7 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                     flat_input[key] = val
             return self._save_merged_options({**choice, **flat_input})
 
-        merged_ctx = {**curr, **choice}
+        merged_ctx = {**curr, **choice, **tuned}
         active = merged_ctx.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL)
         shadows = merged_ctx.get(CONF_SHADOW_MODELS) or []
         use_gamma = active == MODEL_GAMMA_1D or MODEL_GAMMA_1D in shadows
@@ -637,39 +740,6 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Required(
-                    CONF_AUTO_CALIBRATE_HEAT_LOSS,
-                    default=bool(
-                        merged_ctx.get(
-                            CONF_AUTO_CALIBRATE_HEAT_LOSS, DEFAULT_AUTO_CALIBRATE_HEAT_LOSS
-                        )
-                    ),
-                ): selector.BooleanSelector(),
-                vol.Required(
-                    CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                    default=int(
-                        merged_ctx.get(
-                            CONF_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                            DEFAULT_HEAT_LOSS_CONFIDENCE_SAMPLES,
-                        )
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=3,
-                        max=100,
-                        step=1,
-                        unit_of_measurement="samples",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    CONF_AUTO_CALIBRATE_DEAD_TIME,
-                    default=bool(
-                        merged_ctx.get(
-                            CONF_AUTO_CALIBRATE_DEAD_TIME, DEFAULT_AUTO_CALIBRATE_DEAD_TIME
-                        )
-                    ),
-                ): selector.BooleanSelector(),
             }
             fields[vol.Required(MODEL_GAMMA_1D)] = section(
                 vol.Schema(gamma_fields),
@@ -682,7 +752,14 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                 {"collapsed": False},
             )
 
-        return self.async_show_form(step_id="model_params", data_schema=vol.Schema(fields))
+        tune_summary = getattr(self, "_pending_tune_summary", "") or (
+            "Fine-tune the physical parameters of the selected thermal model(s)."
+        )
+        return self.async_show_form(
+            step_id="model_params",
+            data_schema=vol.Schema(fields),
+            description_placeholders={"tune_summary": tune_summary},
+        )
 
     async def async_step_strategy(
         self, user_input: dict[str, Any] | None = None
@@ -1051,6 +1128,18 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                     description={"suggested_value": curr.get(CONF_OBSERVED_HEATER)},
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain=["switch", "climate", "input_boolean"])
+                ),
+                vol.Required(
+                    CONF_AUTO_TUNE_MIN_DAYS,
+                    default=int(curr.get(CONF_AUTO_TUNE_MIN_DAYS, DEFAULT_AUTO_TUNE_MIN_DAYS)),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=3,
+                        max=30,
+                        step=1,
+                        unit_of_measurement="d",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
                 ),
             }
         )

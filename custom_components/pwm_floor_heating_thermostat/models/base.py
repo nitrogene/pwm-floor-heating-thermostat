@@ -9,6 +9,18 @@ from typing import Any, ClassVar
 
 
 @dataclass(frozen=True, slots=True)
+class TunableParam:
+    """Descriptor for an auto-tunable thermal model parameter."""
+
+    key: str
+    label: str
+    min_val: float
+    max_val: float
+    unit: str = ""
+    precision: int = 4
+
+
+@dataclass(frozen=True, slots=True)
 class ModelObservation:
     """Single-step physical observation passed to a thermal model."""
 
@@ -143,3 +155,17 @@ class ThermalModelBase(ABC):
     def get_diagnostics(self) -> dict[str, Any]:
         """Return anonymized model-specific diagnostics."""
         return {"model_id": self.model_id}
+
+    @classmethod
+    def tunable_params(cls) -> tuple[TunableParam, ...]:
+        """Return auto-tunable parameter descriptors for this model."""
+        return ()
+
+    @classmethod
+    def from_tunable_params(
+        cls,
+        params: dict[str, float],
+        context: dict[str, Any],
+    ) -> ThermalModelBase:
+        """Instantiate a clean model copy from candidate tunable parameters."""
+        raise NotImplementedError(f"{cls.__name__} does not support auto-tuning")

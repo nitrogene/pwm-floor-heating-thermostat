@@ -4,6 +4,7 @@ from .base import (
     ModelObservation,
     ModelSnapshot,
     ThermalModelBase,
+    TunableParam,
     expand_u_profile,
     resolve_outdoor_series,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "ModelSnapshot",
     "Rc2NodeModel",
     "ThermalModelBase",
+    "TunableParam",
     "expand_u_profile",
     "resolve_outdoor_series",
 ]

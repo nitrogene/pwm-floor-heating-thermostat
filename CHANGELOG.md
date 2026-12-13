@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.0] - 2026-12-13
+
+### Added
+- **Shared Model Auto-Tuner (`models/tuner.py`)**: Added a model-agnostic, pure-Python bounded Nelder-Mead optimizer and Home Assistant `recorder` history resampler (`async_load_history_observations`) with window-open masking and `observed_heater` support in Simulation Mode.
+- **Per-Model Tunable Specs**: Declared tunable parameter descriptors (`TunableParam`) on `Gamma1DModel` (`heat_loss_wk`, `thermal_capacity_kwh_k`, `dead_time_hours`) and `Rc2NodeModel` (`rc2_p_chauffe`, `rc2_a`, `rc2_b`, `rc2_k_ext`).
+- **Auto-Tune Preview in `OptionsFlow`**: Added `model_action` step to run Auto-Tune on selected models and preview a Markdown before/after comparison (`RMS` and parameter values) inside `model_params` — nothing is saved until explicit user confirmation.
+- **Auto-Tune Data Threshold (`auto_tune_min_days`)**: Added configurable minimum history window (default `7` days) in `4. Hardware Wiring & Simulation`, paired with automatic cycle count, cumulative heating, and ΔT eligibility checks.
+
+### Changed
+- **Removed Mode B UI Options**: Removed `auto_calibrate_heat_loss`, `heat_loss_confidence_samples`, and `auto_calibrate_dead_time` from `ConfigFlow` and `OptionsFlow` forms (passive Mode A diagnostic sensor and backward compatibility preserved).
+
+### Fixed
+- **Gamma Slab Pulse Persistence Across Restart**: Updated `_async_restore_persisted_store()` in `climate.py` to use `_slab_pulse_window_hours()` (`5.2 × θ`) instead of the legacy `max(4.0, 1.5 × θ)` cutoff, preventing sudden `P_dalle` drops after Home Assistant restarts.
+
+---
+
 ## [0.7.2] - 2026-12-12
 
 ### Changed

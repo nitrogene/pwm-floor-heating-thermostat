@@ -20,9 +20,6 @@
           "power_watts": "Puissance thermique utile (W)",
           "thermal_capacity_kwh_k": "Capacité thermique de la zone C_eff (kWh/K)",
           "dead_time_hours": "Temps mort de traversée de dalle (heures)",
-          "auto_calibrate_heat_loss": "Auto-adaptation douce du coefficient H (Mode B)",
-          "heat_loss_confidence_samples": "Seuil d'échantillons Mode B pour application directe sans frein",
-          "auto_calibrate_dead_time": "Auto-adaptation douce du temps mort Thêta (Mode B)",
           "peak_max_run_duration": "Durée maximale d'un cycle en Heures Pleines (minutes)",
           "weather_entity": "Entité service météo (prévisions horaires 24h)",
           "sensor_stale_timeout_minutes": "Délai d'inactivité de la sonde ambiante / Watchdog (minutes)",
@@ -87,7 +84,7 @@
       },
       "model_params": {
         "title": "Paramètres du modèle thermique",
-        "description": "Ajustez les paramètres physiques du ou des modèles thermiques sélectionnés.",
+        "description": "{tune_summary}",
         "sections": {
           "gamma_1d": {
             "name": "Gamma 1D + Kalata (Historique)",
@@ -95,10 +92,7 @@
               "heat_loss_wk": "Déperditions de référence (valeur initiale) H (W/K)",
               "thermal_capacity_kwh_k": "Capacité thermique de la zone C_eff (kWh/K)",
               "dead_time_hours": "Temps mort de dalle (heures)",
-              "kalata_process_noise": "Bruit de processus Kalata q_proc ((°C/h)²/h)",
-              "auto_calibrate_heat_loss": "Auto-adaptation douce du coefficient H (Mode B)",
-              "heat_loss_confidence_samples": "Seuil d'échantillons Mode B pour application directe sans frein",
-              "auto_calibrate_dead_time": "Auto-adaptation douce du temps mort Thêta (Mode B)"
+              "kalata_process_noise": "Bruit de processus Kalata q_proc ((°C/h)²/h)"
             }
           },
           "rc_2node": {
@@ -159,7 +153,17 @@
           "heater": "Actionneur / Relais de chauffe piloté",
           "dry_run": "Mode Simulation (sans commande physique)",
           "observed_heater": "Actionneur physique observé",
-          "power_watts": "Puissance thermique utile (W)"
+          "power_watts": "Puissance thermique utile (W)",
+          "auto_tune_min_days": "Durée minimale d'historique pour Auto-Tune (jours)"
+        }
+      },
+      "model_action": {
+        "title": "Paramètres ou Auto-Tune",
+        "description": "Choisissez d'éditer les paramètres manuellement ou de lancer l'Auto-Tune sur l'historique Home Assistant.",
+        "menu_options": {
+          "model_params": "Éditer les paramètres manuellement",
+          "auto_tune_gamma_1d": "Auto-Tune Gamma 1D (pré-remplir et comparer)",
+          "auto_tune_rc_2node": "Auto-Tune RC 2 Nœuds (pré-remplir et comparer)"
         }
       }
     }

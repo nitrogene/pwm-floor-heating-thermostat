@@ -332,12 +332,20 @@ class MockConfigFlow:
     def async_create_entry(self, *, title: str, data: dict):
         return {"type": "create_entry", "title": title, "data": data}
 
-    def async_show_form(self, *, step_id: str, data_schema=None, errors=None):
+    def async_show_form(
+        self,
+        *,
+        step_id: str,
+        data_schema=None,
+        errors=None,
+        description_placeholders=None,
+    ):
         return {
             "type": "form",
             "step_id": step_id,
             "data_schema": data_schema,
             "errors": errors or {},
+            "description_placeholders": description_placeholders or {},
         }
 
     def async_show_menu(
@@ -364,12 +372,20 @@ class MockOptionsFlow:
     def async_create_entry(self, *, title: str = "", data: dict):
         return {"type": "create_entry", "title": title, "data": data}
 
-    def async_show_form(self, *, step_id: str, data_schema=None, errors=None):
+    def async_show_form(
+        self,
+        *,
+        step_id: str,
+        data_schema=None,
+        errors=None,
+        description_placeholders=None,
+    ):
         return {
             "type": "form",
             "step_id": step_id,
             "data_schema": data_schema,
             "errors": errors or {},
+            "description_placeholders": description_placeholders or {},
         }
 
     def async_show_menu(
