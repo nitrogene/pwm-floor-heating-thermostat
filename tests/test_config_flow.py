@@ -396,11 +396,11 @@ def test_options_flow_auto_tune_preview_not_saved_until_submit():
             preview = await handler.async_step_auto_tune_rc_2node()
 
         assert preview["type"] == "form"
-        assert preview["step_id"] == "model_params"
-        summary = preview["description_placeholders"]["tune_summary"]
-        assert "0.45" in summary
-        assert "0.22" in summary
-        assert "0.88685" in summary
+        assert preview["step_id"] == "model_params_tuned"
+        placeholders = preview["description_placeholders"]
+        assert placeholders["rms_before"] == "0.45"
+        assert placeholders["rms_after"] == "0.22"
+        assert "0.88685" in placeholders["params_diff"]
         # Options must remain unchanged until user explicitly submits
         assert entry.options[CONF_RC2_P_CHAUFFE] == 0.5
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.1] - 2026-12-13
+
+### Changed
+- **Localized Auto-Tune Preview (`OptionsFlow`)**: Replaced hardcoded English preview text with native Home Assistant translation steps (`model_params_tuned`, `model_params_no_gain`) and localized eligibility error keys (`options.error.*`) in EN/FR.
+- **Physical Floor-Heating Bounds for `Rc2NodeModel`**: Tightened Auto-Tune box constraints (`rc2_p_chauffe` in `[0.15, 1.5]`, `rc2_a` in `[0.01, 0.15]`, `rc2_b` in `[0.02, 0.30]`, `rc2_k_ext` in `[0.005, 0.10]`) to prevent unphysical light-radiator local optima.
+
+---
+
 ## [0.8.0] - 2026-12-13
 
 ### Added

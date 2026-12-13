@@ -370,12 +370,12 @@ class Rc2NodeModel(ThermalModelBase):
 
     @classmethod
     def tunable_params(cls) -> tuple[TunableParam, ...]:
-        """Return auto-tunable parameter descriptors for RC 2-Node."""
+        """Return auto-tunable parameter descriptors for RC 2-Node (floor heating bounds)."""
         return (
-            TunableParam("rc2_p_chauffe", "p_chauffe", 0.05, 5.0, "°C/h", precision=5),
-            TunableParam("rc2_a", "a", 0.005, 1.5, "h⁻¹", precision=5),
-            TunableParam("rc2_b", "b", 0.005, 3.0, "h⁻¹", precision=5),
-            TunableParam("rc2_k_ext", "k_ext", 0.001, 0.5, "h⁻¹", precision=5),
+            TunableParam("rc2_p_chauffe", "p_chauffe", 0.15, 1.5, "°C/h", precision=5),
+            TunableParam("rc2_a", "a", 0.01, 0.15, "h⁻¹", precision=5),
+            TunableParam("rc2_b", "b", 0.02, 0.30, "h⁻¹", precision=5),
+            TunableParam("rc2_k_ext", "k_ext", 0.005, 0.10, "h⁻¹", precision=5),
         )
 
     @classmethod

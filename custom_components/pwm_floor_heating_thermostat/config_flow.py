@@ -513,7 +513,7 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         curr = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
             self._pending_model_choice = dict(user_input)
-            self._pending_tune_summary = ""
+            self._pending_tune_placeholders: dict[str, str] = {}
             self._pending_tuned_values: dict[str, float] = {}
             return await self.async_step_model_action()
 
@@ -580,42 +580,26 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         return await self._async_run_auto_tune(MODEL_RC_2NODE)
 
     @staticmethod
-    def _format_tune_summary(model_id: str, result: TuneResult) -> str:
-        """Format a Markdown before/after summary for OptionsFlow preview."""
+    def _build_tune_placeholders(model_id: str, result: TuneResult) -> dict[str, str]:
+        """Build language-neutral numeric/diff placeholders for localized templates."""
         elig = result.eligibility
-        if not elig.eligible:
-            reason_map = {
-                "insufficient_days": "Not enough history days collected",
-                "insufficient_cycles": "Not enough compressor ON/OFF cycles (min 3)",
-                "insufficient_heating": "Not enough cumulative heating hours (min 2h)",
-                "insufficient_delta_t": "Outdoor-indoor temperature difference too small (min 4°C)",
-            }
-            reason = reason_map.get(elig.reason_key or "", "Insufficient historical data")
-            return (
-                f"**Auto-Tune ({model_id}) unavailable:** {reason}.\n\n"
-                f"Collected: {elig.days_covered}d, {elig.cycle_count} cycles, "
-                f"{elig.heating_hours}h heating, avg ΔT {elig.mean_delta_t}°C."
-            )
-
-        lines = [
-            f"**Auto-Tune ({model_id})** — {elig.days_covered}d, {elig.cycle_count} cycles, "
-            f"{elig.heating_hours}h heating, avg ΔT {elig.mean_delta_t}°C",
-        ]
-        if result.rms_before is not None and result.rms_after is not None:
-            lines.append(f"**History RMS:** `{result.rms_before}°C` → **`{result.rms_after}°C`**")
-
         model_cls = MODEL_REGISTRY[model_id]
+        diff_lines: list[str] = []
         for spec in model_cls.tunable_params():
             old_v = result.before_params.get(spec.key)
             new_v = result.after_params.get(spec.key)
             unit = f" {spec.unit}" if spec.unit else ""
-            lines.append(f"- **{spec.label}**: `{old_v}` → **`{new_v}`**{unit}")
-
-        if not result.improved:
-            lines.append("\n*No significant RMS improvement found; current values kept.*")
-        else:
-            lines.append("\n*Review and click Submit to apply, or close to cancel.*")
-        return "\n".join(lines)
+            diff_lines.append(f"- **{spec.label}**: `{old_v}` → **`{new_v}`**{unit}")
+        return {
+            "model_id": model_id,
+            "days": str(elig.days_covered),
+            "cycles": str(elig.cycle_count),
+            "heating_hours": str(elig.heating_hours),
+            "delta_t": str(elig.mean_delta_t),
+            "rms_before": str(result.rms_before) if result.rms_before is not None else "-",
+            "rms_after": str(result.rms_after) if result.rms_after is not None else "-",
+            "params_diff": "\n".join(diff_lines),
+        }
 
     async def _async_run_auto_tune(self, model_id: str) -> OptionsFlowResult:
         """Extract recorder history, run shared Nelder-Mead tuner, and preview params."""
@@ -656,16 +640,54 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
             observations,
             min_days,
         )
-        self._pending_tune_summary = self._format_tune_summary(model_id, result)
-        self._pending_tuned_values = (
-            dict(result.after_params) if result.improved else {}
-        )
-        return await self.async_step_model_params()
+        self._pending_tune_placeholders = self._build_tune_placeholders(model_id, result)
+        if not result.eligibility.eligible:
+            self._pending_tuned_values = {}
+            return await self._render_model_params_step(
+                "model_params",
+                errors={"base": result.eligibility.reason_key or "insufficient_days"},
+            )
+        if not result.improved:
+            self._pending_tuned_values = {}
+            return await self.async_step_model_params_no_gain()
+        self._pending_tuned_values = dict(result.after_params)
+        return await self.async_step_model_params_tuned()
 
     async def async_step_model_params(
         self, user_input: dict[str, Any] | None = None
     ) -> OptionsFlowResult:
-        """Category 1 (Step 2/2): Configure parameters for selected active/shadow models."""
+        """Category 1 (Step 3/3): Manual model parameters form."""
+        return await self._render_model_params_step("model_params", user_input=user_input)
+
+    async def async_step_model_params_tuned(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 1 (Step 3/3): Auto-Tune before/after preview form."""
+        return await self._render_model_params_step(
+            "model_params_tuned",
+            user_input=user_input,
+            description_placeholders=getattr(self, "_pending_tune_placeholders", {}),
+        )
+
+    async def async_step_model_params_no_gain(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 1 (Step 3/3): Auto-Tune form when no RMS improvement was found."""
+        return await self._render_model_params_step(
+            "model_params_no_gain",
+            user_input=user_input,
+            description_placeholders=getattr(self, "_pending_tune_placeholders", {}),
+        )
+
+    async def _render_model_params_step(
+        self,
+        step_id: str,
+        user_input: dict[str, Any] | None = None,
+        *,
+        errors: dict[str, str] | None = None,
+        description_placeholders: dict[str, str] | None = None,
+    ) -> OptionsFlowResult:
+        """Render or submit model parameters for any model_params step variant."""
         curr = {**self.config_entry.data, **self.config_entry.options}
         choice = getattr(self, "_pending_model_choice", {})
         tuned = getattr(self, "_pending_tuned_values", {})
@@ -752,13 +774,11 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                 {"collapsed": False},
             )
 
-        tune_summary = getattr(self, "_pending_tune_summary", "") or (
-            "Fine-tune the physical parameters of the selected thermal model(s)."
-        )
         return self.async_show_form(
-            step_id="model_params",
+            step_id=step_id,
             data_schema=vol.Schema(fields),
-            description_placeholders={"tune_summary": tune_summary},
+            errors=errors,
+            description_placeholders=description_placeholders,
         )
 
     async def async_step_strategy(

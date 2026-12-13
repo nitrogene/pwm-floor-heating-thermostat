@@ -103,11 +103,11 @@ def test_tune_rc2_reduces_rms_from_perturbed_initial_guess():
     elig = check_eligibility(obs, min_days=7)
     assert elig.eligible is True
 
-    # Perturbed starting guess (too fast coupling, wrong heating rate)
+    # Perturbed starting guess inside floor-heating bounds
     initial = {
         "rc2_p_chauffe": 0.45,
-        "rc2_a": 0.25,
-        "rc2_b": 0.35,
+        "rc2_a": 0.13,
+        "rc2_b": 0.25,
         "rc2_k_ext": 0.05,
     }
     res = tune_model(

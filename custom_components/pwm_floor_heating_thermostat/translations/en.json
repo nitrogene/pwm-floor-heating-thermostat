@@ -83,7 +83,7 @@
       },
       "model_params": {
         "title": "Thermal Model Parameters",
-        "description": "{tune_summary}",
+        "description": "Fine-tune the physical parameters of the selected thermal model(s).",
         "sections": {
           "gamma_1d": {
             "name": "Gamma 1D + Kalata (Legacy)",
@@ -164,7 +164,61 @@
           "auto_tune_gamma_1d": "Auto-Tune Gamma 1D (preview & compare)",
           "auto_tune_rc_2node": "Auto-Tune RC 2-Node (preview & compare)"
         }
+      },
+      "model_params_tuned": {
+        "title": "Thermal Model Parameters",
+        "description": "**Auto-Tune ({model_id})** — {days}d, {cycles} cycles, {heating_hours}h heating, avg ΔT {delta_t}°C\n**History RMS:** `{rms_before}°C` → **`{rms_after}°C`**\n\n{params_diff}\n\n*Review and click Submit to apply, or close to cancel.*",
+        "sections": {
+          "gamma_1d": {
+            "name": "Gamma 1D + Kalata (Legacy)",
+            "data": {
+              "heat_loss_wk": "Baseline / Initial Heat Loss Coefficient H (W/K)",
+              "thermal_capacity_kwh_k": "Zone Thermal Capacity C_eff (kWh/K)",
+              "dead_time_hours": "Slab Dead Time (hours)",
+              "kalata_process_noise": "Kalata Filter Process Noise q_proc ((°C/h)²/h)"
+            }
+          },
+          "rc_2node": {
+            "name": "RC 2-Node (Slab + Room)",
+            "data": {
+              "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
+              "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
+              "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
+              "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)"
+            }
+          }
+        }
+      },
+      "model_params_no_gain": {
+        "title": "Thermal Model Parameters",
+        "description": "**Auto-Tune ({model_id})** — {days}d, {cycles} cycles, {heating_hours}h heating, avg ΔT {delta_t}°C\n**History RMS:** `{rms_before}°C` → `{rms_after}°C`\n\n*No significant RMS improvement found; current values kept.*",
+        "sections": {
+          "gamma_1d": {
+            "name": "Gamma 1D + Kalata (Legacy)",
+            "data": {
+              "heat_loss_wk": "Baseline / Initial Heat Loss Coefficient H (W/K)",
+              "thermal_capacity_kwh_k": "Zone Thermal Capacity C_eff (kWh/K)",
+              "dead_time_hours": "Slab Dead Time (hours)",
+              "kalata_process_noise": "Kalata Filter Process Noise q_proc ((°C/h)²/h)"
+            }
+          },
+          "rc_2node": {
+            "name": "RC 2-Node (Slab + Room)",
+            "data": {
+              "rc2_p_chauffe": "Slab Heating Rate p_chauffe (°C/h)",
+              "rc2_a": "Slab-to-Room Coupling a (h⁻¹)",
+              "rc2_b": "Room-to-Slab Coupling b (h⁻¹)",
+              "rc2_k_ext": "Outdoor Loss Coefficient k_ext (h⁻¹)"
+            }
+          }
+        }
       }
+    },
+    "error": {
+      "insufficient_days": "Auto-Tune unavailable: not enough history days collected.",
+      "insufficient_cycles": "Auto-Tune unavailable: not enough compressor ON/OFF cycles (minimum 3).",
+      "insufficient_heating": "Auto-Tune unavailable: not enough cumulative heating hours (minimum 2h).",
+      "insufficient_delta_t": "Auto-Tune unavailable: indoor-outdoor temperature difference too small (minimum 4°C)."
     }
   },
   "entity": {
