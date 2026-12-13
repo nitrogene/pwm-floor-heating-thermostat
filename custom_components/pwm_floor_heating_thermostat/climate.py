@@ -778,7 +778,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         if temp_hist:
             self._temp_history = temp_hist
 
-        transit_horizon_h = max(4.0, 1.5 * max(0.5, self._effective_dead_time))
+        _, _, transit_horizon_h = self._slab_pulse_window_hours()
         pulses = self._parse_iso_history(
             data.get("slab_energy_pulses"), now - timedelta(hours=transit_horizon_h)
         )

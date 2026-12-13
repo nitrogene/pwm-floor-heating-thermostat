@@ -403,6 +403,34 @@ def test_zero_impact_restart_persistence_store_roundtrip(base_config):
     asyncio.run(_test())
 
 
+def test_slab_pulse_gamma_horizon_preserved_across_restart(base_config):
+    """Verify slab pulses older than 4h within gamma tail (5.2 * theta) survive restart."""
+
+    async def _test():
+        hass = MagicMock()
+        t_reboot = datetime(2026, 12, 13, 9, 0, 0, tzinfo=UTC)
+        t_pulse_5h5 = t_reboot - timedelta(hours=5, minutes=30)
+
+        t1 = PwmFloorHeatingThermostat(hass, base_config)
+        t1._effective_dead_time = 2.0
+        t1._slab_energy_pulses = [(t_pulse_5h5, 3.0)]
+        persisted = t1._build_persisted_state()
+
+        t2 = PwmFloorHeatingThermostat(hass, base_config)
+        t2._effective_dead_time = 2.0
+        mock_store = MagicMock()
+        mock_store.async_load = AsyncMock(return_value=persisted)
+        t2._state_store = mock_store
+
+        with patch("homeassistant.util.dt.utcnow", return_value=t_reboot):
+            await t2._async_restore_persisted_store()
+
+        assert len(t2._slab_energy_pulses) == 1
+        assert t2._compute_slab_power_w(t_reboot) > 0.0
+
+    asyncio.run(_test())
+
+
 def test_decision_key_resets_to_idle_when_room_stabilizes(base_config):
     """Verify decision_key returns to idle on next tick instead of sticking to energy_balance_satisfied."""
 
