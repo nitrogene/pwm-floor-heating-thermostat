@@ -4,6 +4,7 @@
   "codeowners": ["@nitrogene"],
   "config_flow": true,
   "dependencies": [],
+  "after_dependencies": ["recorder"],
   "documentation": "https://github.com/nitrogene/pwm-floor-heating-thermostat",
   "integration_type": "entity",
   "iot_class": "calculated",
