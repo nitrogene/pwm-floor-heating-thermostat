@@ -1,10 +1,10 @@
 {
   "domain": "pwm_floor_heating_thermostat",
   "name": "PWM Floor Heating Thermostat",
+  "after_dependencies": ["recorder"],
   "codeowners": ["@nitrogene"],
   "config_flow": true,
   "dependencies": [],
-  "after_dependencies": ["recorder"],
   "documentation": "https://github.com/nitrogene/pwm-floor-heating-thermostat",
   "integration_type": "entity",
   "iot_class": "calculated",
