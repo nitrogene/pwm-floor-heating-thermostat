@@ -253,7 +253,9 @@ def tune_model(
     def _objective(vec: list[float]) -> float:
         cand = {spec.key: val for spec, val in zip(specs, vec, strict=True)}
         rms = evaluate_model_rms(model_cls, cand, context, observations)
-        return rms if rms is not None else 99.0
+        if rms is None:
+            return 99.0
+        return rms + model_cls.tuning_penalty(cand, context)
 
     best_vec, best_obj = nelder_mead(_objective, x0, bounds, max_iter=max_iter, tol=1e-4)
     after_clean = {

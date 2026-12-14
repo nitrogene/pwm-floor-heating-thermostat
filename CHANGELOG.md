@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.3] - 2026-12-14
+
+### Added
+- **Physical Regularization Hook for Auto-Tuning (`tuning_penalty`)**: Added `ThermalModelBase.tuning_penalty(params, context)` to the shared `tuner.py` objective and implemented it in `Rc2NodeModel` to penalize unphysical regimes ($a > b$ or implied slab capacity outside `[3.5, 18.0] kWh/K`) without altering displayed historical RMS.
+
+---
+
 ## [0.8.2] - 2026-12-13
 
 ### Fixed

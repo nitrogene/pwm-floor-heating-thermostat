@@ -163,3 +163,18 @@ def test_gamma1d_tunes_with_fixed_eval_horizon():
     )
     assert res.eligibility.eligible is True
     assert res.rms_before is not None and res.rms_after is not None
+
+
+def test_rc2_tuning_penalty_blocks_unphysical_regimes():
+    """Verify RC2 tuning_penalty is 0 for healthy slabs and >0 when a > b or C_slab < 3.5."""
+    ctx_3250 = {"power_watts": 3250.0}
+    healthy = {"rc2_p_chauffe": 0.49, "rc2_a": 0.012, "rc2_b": 0.091, "rc2_k_ext": 0.013}
+    assert Rc2NodeModel.tuning_penalty(healthy, ctx_3250) == 0.0
+
+    unphysical_chambre = {
+        "rc2_p_chauffe": 1.5,
+        "rc2_a": 0.0708,
+        "rc2_b": 0.0522,
+        "rc2_k_ext": 0.0147,
+    }
+    assert Rc2NodeModel.tuning_penalty(unphysical_chambre, ctx_3250) > 0.3

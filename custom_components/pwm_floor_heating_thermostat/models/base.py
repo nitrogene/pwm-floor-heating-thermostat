@@ -169,3 +169,12 @@ class ThermalModelBase(ABC):
     ) -> ThermalModelBase:
         """Instantiate a clean model copy from candidate tunable parameters."""
         raise NotImplementedError(f"{cls.__name__} does not support auto-tuning")
+
+    @classmethod
+    def tuning_penalty(
+        cls,
+        params: dict[str, float],
+        context: dict[str, Any],
+    ) -> float:
+        """Return optional non-negative physical regularization penalty (°C) for auto-tuning."""
+        return 0.0

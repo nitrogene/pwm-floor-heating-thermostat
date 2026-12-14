@@ -394,3 +394,27 @@ class Rc2NodeModel(ThermalModelBase):
             power_watts=float(context.get("power_watts", 6500.0)),
             heat_loss_wk=float(context.get("heat_loss_wk", 140.0)),
         )
+
+    @classmethod
+    def tuning_penalty(
+        cls,
+        params: dict[str, float],
+        context: dict[str, Any],
+    ) -> float:
+        """Penalize unphysical regimes (C_slab < C_room or unrealistic slab capacity)."""
+        p_c = max(0.05, float(params.get("rc2_p_chauffe", 0.8)))
+        a = max(0.001, float(params.get("rc2_a", 0.05)))
+        b = max(0.001, float(params.get("rc2_b", 0.08)))
+        power_kw = max(0.5, float(context.get("power_watts", 6500.0)) / 1000.0)
+
+        penalty = 0.0
+        if a > b:
+            penalty += 0.5 * ((a - b) / b)
+
+        c_slab_kwh_k = power_kw / p_c
+        if c_slab_kwh_k < 3.5:
+            penalty += 0.15 * (3.5 - c_slab_kwh_k)
+        elif c_slab_kwh_k > 18.0:
+            penalty += 0.05 * (c_slab_kwh_k - 18.0)
+
+        return penalty
