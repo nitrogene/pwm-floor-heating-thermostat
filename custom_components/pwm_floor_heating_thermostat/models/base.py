@@ -50,6 +50,7 @@ class ModelSnapshot:
     slab_energy_in_transit_kwh: float | None = None
     effective_heat_loss_wk: float | None = None
     effective_dead_time_hours: float | None = None
+    effective_capacity_kwh_k: float | None = None
 
 
 def resolve_outdoor_series(
@@ -114,6 +115,21 @@ class ThermalModelBase(ABC):
 
     model_id: ClassVar[str]
     display_name: ClassVar[str]
+    short_label: ClassVar[str] = ""
+    supports_slab_temp: ClassVar[bool] = False
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> ThermalModelBase:
+        """Instantiate this thermal model from Home Assistant entry configuration."""
+        raise NotImplementedError(f"{cls.__name__} must implement from_config()")
+
+    def sync_calibration(
+        self,
+        effective_heat_loss_wk: float | None = None,
+        effective_dead_time_hours: float | None = None,
+    ) -> None:
+        """Optionally synchronize external Mode A/B calibration values into the model."""
+        return None
 
     @property
     @abstractmethod

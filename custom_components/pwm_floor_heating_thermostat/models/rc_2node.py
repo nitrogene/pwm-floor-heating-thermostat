@@ -21,6 +21,8 @@ class Rc2NodeModel(ThermalModelBase):
 
     model_id: ClassVar[str] = "rc_2node"
     display_name: ClassVar[str] = "RC 2-Node State-Space (Slab + Room)"
+    short_label: ClassVar[str] = "RC2"
+    supports_slab_temp: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -227,6 +229,9 @@ class Rc2NodeModel(ThermalModelBase):
             else:
                 slab_energy_in_transit_kwh = round(c_slab_kwh_k * max(0.0, self._t_slab - t_room), 2)
 
+        c_room_kwh_k = (self._heat_loss_wk / 1000.0) / self._k_ext if self._k_ext > 0 else 1.0
+        c_slab_kwh_k = (self._power_watts / 1000.0) / self._p_chauffe if self._p_chauffe > 0 else 0.0
+
         return ModelSnapshot(
             filtered_temp=round(self._t_room_est, 2) if self._t_room_est is not None else t_room,
             derivative_hourly=round(self._derivative_smooth, 3),
@@ -241,6 +246,7 @@ class Rc2NodeModel(ThermalModelBase):
             slab_energy_in_transit_kwh=slab_energy_in_transit_kwh,
             effective_heat_loss_wk=round(self._heat_loss_wk, 1),
             effective_dead_time_hours=round(self._lookahead_hours, 2),
+            effective_capacity_kwh_k=round(c_room_kwh_k + c_slab_kwh_k, 2),
         )
 
     def predict_trajectory(
@@ -432,3 +438,48 @@ class Rc2NodeModel(ThermalModelBase):
             penalty += 0.05 * (c_slab_kwh_k - 18.0)
 
         return penalty
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> Rc2NodeModel:
+        """Instantiate Rc2NodeModel from Home Assistant entry configuration."""
+        from ..const import (
+            CONF_DEAD_TIME,
+            CONF_HEAT_LOSS,
+            CONF_POWER_WATTS,
+            CONF_RC2_A,
+            CONF_RC2_B,
+            CONF_RC2_K_EXT,
+            CONF_RC2_P_CHAUFFE,
+            CONF_THERMAL_CAPACITY,
+            DEFAULT_DEAD_TIME_HOURS,
+            DEFAULT_HEAT_LOSS,
+            DEFAULT_POWER_WATTS,
+            DEFAULT_THERMAL_CAPACITY_KWH_K,
+        )
+
+        power_watts = float(config.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS))
+        heat_loss_wk = float(config.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS))
+        dead_time = float(config.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS))
+        has_explicit = all(
+            config.get(k) is not None
+            for k in (CONF_RC2_P_CHAUFFE, CONF_RC2_A, CONF_RC2_B, CONF_RC2_K_EXT)
+        )
+        if has_explicit:
+            return cls(
+                p_chauffe=float(config[CONF_RC2_P_CHAUFFE]),
+                a=float(config[CONF_RC2_A]),
+                b=float(config[CONF_RC2_B]),
+                k_ext=float(config[CONF_RC2_K_EXT]),
+                lookahead_hours=dead_time,
+                power_watts=power_watts,
+                heat_loss_wk=heat_loss_wk,
+            )
+        return cls.from_physical_params(
+            power_watts=power_watts,
+            heat_loss_wk=heat_loss_wk,
+            thermal_capacity_kwh_k=float(
+                config.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)
+            ),
+            dead_time_hours=dead_time,
+        )
+

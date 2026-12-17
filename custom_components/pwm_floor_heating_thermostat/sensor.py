@@ -41,9 +41,9 @@ from .const import (
     FSM_RUNNING_NORMAL,
     FSM_WAITING_MIN_OFF,
     INTEGRATION_VERSION,
-    MODEL_RC_2NODE,
 )
 from .coordinator import PwmThermostatCoordinator
+from .models import get_model_class
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -250,7 +250,8 @@ def _build_shadow_sensors(
     model_id: str,
 ) -> list[PwmDiagnosticSensor]:
     """Create diagnostic sensors for a passive shadow model."""
-    label = "RC2" if model_id == MODEL_RC_2NODE else model_id
+    model_cls = get_model_class(model_id)
+    label = model_cls.short_label or model_cls.display_name or model_id
 
     def _snap(t: Any) -> Any:
         snaps = getattr(t, "_shadow_snapshots", None)
@@ -285,7 +286,7 @@ def _build_shadow_sensors(
             value_fn=lambda t, _s=_snap: getattr(_s(t), "model_error_rms", None),
         ),
     ]
-    if model_id == MODEL_RC_2NODE:
+    if model_cls.supports_slab_temp:
         specs.append(
             PwmSensorEntityDescription(
                 key=f"shadow_{model_id}_slab_temp_est",

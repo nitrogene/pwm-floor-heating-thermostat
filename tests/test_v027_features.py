@@ -162,17 +162,18 @@ def test_model_error_rms_calculation():
     thermostat = PwmFloorHeatingThermostat(hass, config)
     t0 = datetime(2026, 11, 10, 10, 0, 0, tzinfo=UTC)
 
-    # Pre-initialize filter state so it is not treated as a first-reading startup
-    thermostat._filtered_temp = 20.0
-    thermostat._temp_derivative = 0.0
-    thermostat._derivative_smooth = 0.0
-    thermostat._observer_last_update = t0 - timedelta(minutes=1)
+    # Pre-initialize filter state on active model so it is not treated as a first-reading startup
+    thermostat._active_model._filtered_temp = 20.0
+    thermostat._active_model._temp_derivative = 0.0
+    thermostat._active_model._derivative_smooth = 0.0
+    thermostat._active_model._observer_last_update = t0 - timedelta(minutes=1)
     thermostat._cur_temp = 20.0
     thermostat._effective_dead_time = 1.0
+    thermostat._active_model._effective_dead_time = 1.0
 
     # Add past projections at t - 1h
     t_past = t0 - timedelta(hours=1)
-    thermostat._projection_history = [
+    thermostat._active_model._projection_history = [
         (t_past - timedelta(minutes=5), 19.8),
         (t_past + timedelta(minutes=5), 19.8),
     ]
@@ -185,7 +186,7 @@ def test_model_error_rms_calculation():
 
     # Add second point with error = -0.20 at t0 + 1h
     t1 = t0 + timedelta(hours=1)
-    thermostat._projection_history = [
+    thermostat._active_model._projection_history = [
         (t1 - timedelta(hours=1, minutes=5), 20.2),
         (t1 - timedelta(hours=1) + timedelta(minutes=5), 20.2),
     ]
