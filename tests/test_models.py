@@ -422,3 +422,65 @@ def test_rc2_predict_trajectory_uses_smoothed_room_est() -> None:
     traj = model.predict_trajectory(obs_step, horizon_hours=2.25, u_profile=0.0, dt_minutes=5.0)
     # First step must stay anchored near filtered_temp (~19.01), not jump to raw 19.1
     assert traj[0] < 19.06
+
+
+def test_polymorphic_factory_and_metadata() -> None:
+    """create_thermal_model and get_model_class resolve registered models without concrete branching."""
+    from custom_components.pwm_floor_heating_thermostat.models import (
+        create_thermal_model,
+        get_model_class,
+    )
+
+    gamma = create_thermal_model("gamma_1d", {"heat_loss_wk": 75.0, "thermal_capacity_kwh_k": 5.5})
+    rc2 = create_thermal_model("rc_2node", {"heat_loss_wk": 120.0, "rc2_p_chauffe": 0.9, "rc2_a": 0.06, "rc2_b": 0.08, "rc2_k_ext": 0.025})
+
+    assert isinstance(gamma, Gamma1DModel)
+    assert isinstance(rc2, Rc2NodeModel)
+    assert get_model_class("gamma_1d").supports_slab_temp is False
+    assert get_model_class("rc_2node").supports_slab_temp is True
+    assert get_model_class("rc_2node").short_label == "RC2"
+
+
+def test_climate_always_uses_active_model_and_migrates_legacy_gamma_store() -> None:
+    """PwmFloorHeatingThermostat instantiates Gamma1DModel (never None) and migrates pre-v0.9 top-level Store."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from custom_components.pwm_floor_heating_thermostat.climate import PwmFloorHeatingThermostat
+
+    now = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+    hass = MagicMock()
+    hass.states.get.return_value = None
+    hass.data = {}
+
+    t = PwmFloorHeatingThermostat(
+        hass,
+        {
+            "name": "Salon",
+            "target_sensor": "sensor.salon_temp",
+            "outdoor_sensor": "sensor.outdoor_temp",
+            "weather_entity": "weather.home",
+        },
+    )
+    assert isinstance(t._active_model, Gamma1DModel)
+
+    legacy_store = {
+        "filtered_temp": 19.3,
+        "temp_derivative": 0.12,
+        "derivative_smooth": 0.10,
+        "observer_last_update": (now - timedelta(minutes=2)).isoformat(),
+        "slab_energy_pulses": [[(now - timedelta(minutes=20)).isoformat(), 2.5]],
+        "projection_history": [[(now - timedelta(hours=1)).isoformat(), 19.4]],
+        "model_error_history": [[(now - timedelta(hours=1)).isoformat(), 0.25]],
+    }
+    mock_store = MagicMock()
+    mock_store.async_load = AsyncMock(return_value=legacy_store)
+    t._state_store = mock_store
+
+    with patch("custom_components.pwm_floor_heating_thermostat.climate.dt_util.utcnow", return_value=now):
+        asyncio.run(t._async_restore_persisted_store())
+
+    assert t._filtered_temp == 19.3
+    assert t._model_error_rms == 0.25
+    assert t._slab_energy_in_transit_kwh > 2.0
+

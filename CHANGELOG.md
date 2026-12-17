@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **Strict Separation of Responsibilities (`models/`, `climate.py`, `sensor.py`)**:
+  - Enriched `ThermalModelBase` (`short_label`, `supports_slab_temp`, `from_config()`, `sync_calibration()`) and `ModelSnapshot` (`effective_capacity_kwh_k`), and added polymorphic registry helpers `create_thermal_model()` / `get_model_class()` in `models/__init__.py`.
+  - Removed the `gamma_1d` special case (`_active_model = None`) and all duplicated Kalata/Gamma slab kernel logic from `climate.py`; `climate.py` now always delegates state estimation, trajectory projection, persistence, and `estimate_energy_need_kwh()` polymorphically to `self._active_model` (with seamless migration of legacy top-level `gamma_1d` store data).
+  - Removed hardcoded `MODEL_RC_2NODE` branches in `climate.py` and `sensor.py`, and exposed `slab_temp_est` in climate `extra_state_attributes` when provided by the active model.
+
+### Fixed
+- **Post-Airing Realignment in `Gamma1DModel`**: `Gamma1DModel.update()` now tracks freeze state (`_was_frozen`) and realigns `_filtered_temp` cleanly to `room_temp` on recovery exit, matching legacy behavior.
+- **History Pruning on Restore**: `Gamma1DModel.update()` prunes expired `projection_history` / `model_error_history` and recomputes `_model_error_rms` when called after state restoration.
+
+---
+
 ## [0.8.5] - 2026-12-17
 
 ### Changed

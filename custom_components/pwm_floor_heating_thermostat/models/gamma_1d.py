@@ -21,6 +21,8 @@ class Gamma1DModel(ThermalModelBase):
 
     model_id: ClassVar[str] = "gamma_1d"
     display_name: ClassVar[str] = "Gamma 1D + Kalata (Legacy v0.6.2)"
+    short_label: ClassVar[str] = "Gamma 1D"
+    supports_slab_temp: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -46,6 +48,7 @@ class Gamma1DModel(ThermalModelBase):
         self._temp_derivative: float = 0.0
         self._derivative_smooth: float = 0.0
         self._observer_last_update: datetime | None = None
+        self._was_frozen: bool = False
 
         # Gamma slab pulse history
         self._slab_energy_pulses: list[tuple[datetime, float]] = []
@@ -162,6 +165,13 @@ class Gamma1DModel(ThermalModelBase):
         self._update_slab_pulses(now, obs.heater_active)
 
         if obs.room_temp is None:
+            cutoff_proj = now - timedelta(hours=max(4.0, (self.lookahead_hours * 2.0) + 1.0))
+            self._projection_history = [(t, v) for t, v in self._projection_history if t >= cutoff_proj]
+            cutoff_rms = now - timedelta(hours=24)
+            self._model_error_history = [(t, e) for t, e in self._model_error_history if t >= cutoff_rms]
+            if self._model_error_history:
+                sq_sum = sum(err * err for _, err in self._model_error_history)
+                self._model_error_rms = round(math.sqrt(sq_sum / len(self._model_error_history)), 2)
             return self._build_snapshot(obs)
 
         cur_temp = float(obs.room_temp)
@@ -176,6 +186,7 @@ class Gamma1DModel(ThermalModelBase):
             return self._build_snapshot(obs)
 
         if obs.window_open or obs.in_post_airing_recovery:
+            self._was_frozen = True
             self._temp_derivative = 0.0
             self._derivative_smooth = 0.0
             self._observer_last_update = now
@@ -191,6 +202,13 @@ class Gamma1DModel(ThermalModelBase):
             cutoff_proj = now - timedelta(hours=max(4.0, (self._effective_dead_time * 2.0) + 1.0))
             self._projection_history = [(t, v) for t, v in self._projection_history if t >= cutoff_proj]
             return self._build_snapshot(obs)
+
+        if self._was_frozen:
+            self._was_frozen = False
+            self._filtered_temp = cur_temp
+            self._temp_derivative = 0.0
+            self._derivative_smooth = 0.0
+            self._observer_last_update = now
 
         dt = (now - self._observer_last_update).total_seconds() / 3600.0
         if dt > 0:
@@ -285,6 +303,7 @@ class Gamma1DModel(ThermalModelBase):
             slab_energy_in_transit_kwh=self._slab_energy_in_transit_kwh,
             effective_heat_loss_wk=round(self._effective_heat_loss, 1),
             effective_dead_time_hours=round(self._effective_dead_time, 2),
+            effective_capacity_kwh_k=round(self._thermal_capacity_kwh_k, 2),
         )
 
     def predict_trajectory(
@@ -444,3 +463,43 @@ class Gamma1DModel(ThermalModelBase):
             kalata_process_noise=float(context.get("kalata_process_noise", 0.003)),
             eval_horizon_hours=fixed_eval_h,
         )
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> Gamma1DModel:
+        """Instantiate Gamma1DModel from Home Assistant entry configuration."""
+        from ..const import (
+            CONF_DEAD_TIME,
+            CONF_HEAT_LOSS,
+            CONF_KALATA_PROCESS_NOISE,
+            CONF_POWER_WATTS,
+            CONF_THERMAL_CAPACITY,
+            DEFAULT_DEAD_TIME_HOURS,
+            DEFAULT_HEAT_LOSS,
+            DEFAULT_KALATA_PROCESS_NOISE,
+            DEFAULT_POWER_WATTS,
+            DEFAULT_THERMAL_CAPACITY_KWH_K,
+        )
+
+        return cls(
+            power_watts=float(config.get(CONF_POWER_WATTS, DEFAULT_POWER_WATTS)),
+            heat_loss_wk=float(config.get(CONF_HEAT_LOSS, DEFAULT_HEAT_LOSS)),
+            thermal_capacity_kwh_k=float(
+                config.get(CONF_THERMAL_CAPACITY, DEFAULT_THERMAL_CAPACITY_KWH_K)
+            ),
+            dead_time_hours=float(config.get(CONF_DEAD_TIME, DEFAULT_DEAD_TIME_HOURS)),
+            kalata_process_noise=float(
+                config.get(CONF_KALATA_PROCESS_NOISE, DEFAULT_KALATA_PROCESS_NOISE)
+            ),
+        )
+
+    def sync_calibration(
+        self,
+        effective_heat_loss_wk: float | None = None,
+        effective_dead_time_hours: float | None = None,
+    ) -> None:
+        """Synchronize Mode A/B calibrated heat loss and dead time into Gamma1DModel."""
+        if effective_heat_loss_wk is not None:
+            self._effective_heat_loss = max(0.5, float(effective_heat_loss_wk))
+        if effective_dead_time_hours is not None:
+            self._effective_dead_time = max(0.5, float(effective_dead_time_hours))
+
