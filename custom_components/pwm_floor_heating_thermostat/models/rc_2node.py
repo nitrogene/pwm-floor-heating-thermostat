@@ -151,7 +151,11 @@ class Rc2NodeModel(ThermalModelBase):
                     dr = self._b * (ts0 - tr0) - self._k_ext * (tr0 - t_ext) + self._l_room * innov
                     self._t_slab = ts0 + dt_h * ds
                     self._t_room_est = tr0 + dt_h * dr
-                    self._derivative_smooth = max(-2.5, min(2.5, 0.7 * self._derivative_smooth + 0.3 * dr))
+                    alpha_v = min(1.0, dt_h / 1.0)
+                    self._derivative_smooth = max(
+                        -2.5,
+                        min(2.5, self._derivative_smooth + alpha_v * (dr - self._derivative_smooth)),
+                    )
                 self._last_update = now
 
         # Forward projection at lookahead_hours assuming compressor OFF (u = 0)
@@ -249,7 +253,11 @@ class Rc2NodeModel(ThermalModelBase):
         t_ext_series = resolve_outdoor_series(obs, n_steps + 1, dt_h)
         u_series = expand_u_profile(u_profile, n_steps)
 
-        tr = float(obs.room_temp)
+        tr = (
+            float(self._t_room_est)
+            if self._t_room_est is not None and not (obs.window_open or obs.in_post_airing_recovery)
+            else float(obs.room_temp)
+        )
         ts = (
             float(self._t_slab)
             if self._t_slab is not None

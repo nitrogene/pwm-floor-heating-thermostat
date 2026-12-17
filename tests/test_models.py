@@ -338,3 +338,87 @@ def test_thermostat_runs_shadow_rc2_and_exposes_shadow_sensors() -> None:
         assert "shadow_rc_2node_slab_temp_est" in keys
 
     asyncio.run(_run())
+
+
+def test_rc2_slab_power_not_overwritten_by_pulse_recording() -> None:
+    """When rc_2node is active, _record_slab_energy_pulse must not overwrite _slab_power_w."""
+    from unittest.mock import MagicMock
+
+    from homeassistant.config_entries import MockConfigEntry
+
+    from custom_components.pwm_floor_heating_thermostat.climate import (
+        PwmFloorHeatingThermostat,
+    )
+    from custom_components.pwm_floor_heating_thermostat.const import (
+        CONF_ACTIVE_MODEL,
+        CONF_HEATER,
+        CONF_OUTDOOR_SENSOR,
+        CONF_TARGET_SENSOR,
+        CONF_WEATHER_ENTITY,
+        MODEL_RC_2NODE,
+    )
+
+    hass = MagicMock()
+    hass.data = {}
+    entry = MockConfigEntry(
+        entry_id="test_rc2_slab_power",
+        title="Salon",
+        data={
+            "name": "Salon",
+            CONF_TARGET_SENSOR: "sensor.temp_salon",
+            CONF_OUTDOOR_SENSOR: "sensor.temp_ext",
+            CONF_WEATHER_ENTITY: "weather.home",
+            CONF_HEATER: "switch.comp_salon",
+            CONF_ACTIVE_MODEL: MODEL_RC_2NODE,
+        },
+    )
+    thermostat = PwmFloorHeatingThermostat(hass, {**entry.data}, entry.entry_id)
+    thermostat._cur_temp = 19.0
+    thermostat._outdoor_temp = 5.0
+    t0 = datetime(2026, 12, 16, 20, 0, tzinfo=UTC)
+    thermostat._update_trajectory_projection(t0)
+
+    rc2_slab_power = thermostat._slab_power_w
+    assert rc2_slab_power > 0.0
+
+    # Recording a pulse must preserve the RC2-computed slab_power_w instead of zeroing it via Gamma 1D
+    thermostat._record_slab_energy_pulse(t0 + timedelta(minutes=1))
+    assert thermostat._slab_power_w == rc2_slab_power
+
+
+def test_rc2_predict_trajectory_uses_smoothed_room_est() -> None:
+    """predict_trajectory should start from smoothed _t_room_est rather than quantized room_temp."""
+    model = Rc2NodeModel(
+        p_chauffe=0.88685,
+        a=0.0642,
+        b=0.07704,
+        k_ext=0.02629,
+        lookahead_hours=2.25,
+    )
+    t0 = datetime(2026, 12, 16, 20, 0, tzinfo=UTC)
+    # Initialize at 19.0°C
+    model.update(
+        ModelObservation(
+            now_utc=t0,
+            room_temp=19.0,
+            outdoor_temp=5.0,
+            heater_active=False,
+            window_open=False,
+            in_post_airing_recovery=False,
+        )
+    )
+    # Step quantized sensor by +0.1°C after 1 min; _t_room_est changes smoothly (< 0.1°C)
+    obs_step = ModelObservation(
+        now_utc=t0 + timedelta(minutes=1),
+        room_temp=19.1,
+        outdoor_temp=5.0,
+        heater_active=False,
+        window_open=False,
+        in_post_airing_recovery=False,
+    )
+    snap = model.update(obs_step)
+    assert snap.filtered_temp is not None
+    assert snap.filtered_temp < 19.05
+    traj = model.predict_trajectory(obs_step, horizon_hours=2.25, u_profile=0.0, dt_minutes=5.0)
+    # First step must stay anchored near filtered_temp (~19.01), not jump to raw 19.1
+    assert traj[0] < 19.06

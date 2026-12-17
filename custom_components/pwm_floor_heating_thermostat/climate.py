@@ -1562,7 +1562,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self._last_energy_tick_ts = None
 
         self._slab_energy_in_transit_kwh = self._compute_slab_energy_in_transit(now_utc)
-        self._slab_power_w = self._compute_slab_power_w(now_utc)
+        if self._active_model_id != MODEL_RC_2NODE:
+            self._slab_power_w = self._compute_slab_power_w(now_utc)
 
     def _slab_pulse_window_hours(self) -> tuple[float, float, float]:
         """Return (delay_h, tau_diff_h, prune_horizon_h) for the 2nd-order gamma slab kernel."""

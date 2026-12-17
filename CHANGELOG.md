@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.4] - 2026-12-17
+
+### Fixed
+- **Prevent Gamma 1D Slab Power Overwrite Under `rc_2node` (`climate.py`)**: Guarded `_record_slab_energy_pulse()` so it no longer overwrites `self._slab_power_w` with `_compute_slab_power_w()` (Gamma 1D kernel) when `active_model` is `rc_2node`, eliminating periodic vertical spikes on `slab_power_w` and `residual_power_w`.
+- **Smooth `Rc2NodeModel` Trajectory & Derivative (`models/rc_2node.py`)**: Anchored `predict_trajectory()` on the Luenberger-filtered `self._t_room_est` (instead of raw 0.1 °C quantized `room_temp`, except during open window / post-airing recovery) and replaced the fixed `0.7 / 0.3` EMA on `_derivative_smooth` with a time-step-invariant 1-hour low-pass filter (`alpha_v = min(1.0, dt_h / 1.0)`), removing Zigbee stair-step noise on `temp_projected_ahead`, `temp_predicted_for_now`, and `residual_power_w`.
+
+---
+
 ## [0.8.3] - 2026-12-14
 
 ### Added
