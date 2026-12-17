@@ -548,7 +548,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._derivative_smooth: float = 0.0
         self._temp_projected: float | None = None
         self._temp_predicted_for_now: float | None = None
-        self._slab_power_w: float = 0.0
+        self._slab_power_w: float | None = None
         self._heat_loss_power_w: float | None = None
         self._residual_power_w: float | None = None
         self._observer_last_update: datetime | None = None
