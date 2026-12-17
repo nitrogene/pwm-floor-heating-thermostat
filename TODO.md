@@ -5,55 +5,37 @@ All items are strictly ordered from **most critical to least critical**.
 
 ---
 
-## Next — Residual-Based Mode A Guard, Delayed Slab Release & v0.5.x Monitoring
+## Next — Brain & Model-Ownership Refactoring (`v0.10.0`)
 
-- [ ] **[CORE - M-12] Residual-Based Solar / Free-Gain Guard for Mode A & Slab Release Curve (`climate.py`, `tests/`):**
-  - **Mode A Free-Gain Contamination Guard:** Reject (or down-weight) 24h Mode A heat-loss calibration windows when accumulated positive `residual_power_w` indicates significant unmodeled free gains (solar irradiance, oven, fireplace, occupancy) — e.g. positive residual energy $> 10\text{–}15\,\%$ of `e_injected_kwh` or mean positive residual $> 100\text{–}150\text{ W}$ — preventing systematic underestimation of $H$ now that `solar_sensor` has been removed. (Prerequisite: `room_tau_hours` / $C_{\text{eff}}$ must be properly calibrated first so `residual_power_w` is unbiased.)
-  - **Delayed Slab Power Release (`P_slab`):** Investigate shifting or shaping the `pulse_kwh` release curve in `_compute_slab_power_w()` to account for slab transport dead time $\theta_{\text{eff}}$, avoiding artificially negative `residual_power_w` at the start of heating cycles.
-  - **Field Monitoring (`model_error_rms`):** Verify over several days of v0.5.x operation that the pure heat-balance `temp_projected_ahead` keeps `rule_b_threshold = 2 * RMS` well calibrated.
+- [ ] **[BRAIN - M-13] Trajectory-Based MPC Decision Engine (`strategy.py`, `climate.py`, `models/`):**
+  - Replace scalar `+theta` (`projected_temp`) and static `net_energy_needed_kwh / power_kw` heuristics in `evaluate_heating_strategy()` with direct multi-step `predict_trajectory()` simulations from the active `ThermalModelBase`:
+    - **Peak Hours (Rule B):** Simulate free trajectory up to `t_next_hc` using hourly weather forecasts to check if/when `T_room(t)` breaches `target - threshold`, and evaluate candidate cycle durations (e.g. 30–90 min) to pick the shortest top-up without overshoot.
+    - **Off-Peak Precharge:** Target `target + off_peak_comfort_margin` at `t_hc_end` using forward trajectory simulation rather than a static kWh quota.
+    - **Slab Comfort/Safety Guard:** Optionally leverage `slab_temp_est` (when `supports_slab_temp` is `True`) to cap slab overheating before ambient overshoot occurs.
 
----
+- [ ] **[MODELS - M-14] Move Online Calibration (Mode A/B & Dead-Time) into `ThermalModelBase` (`climate.py`, `models/`):**
+  - Remove Mode A/B heat-loss estimation and dead-time inflection detection from `climate.py` (and drop `sync_calibration()`).
+  - Delegate online adaptation to each model's `update(obs)` so `Gamma1DModel` preserves Mode A/B while `Rc2NodeModel` ignores Mode B (preventing `H` updates from distorting `C_room = H / k_ext` without re-identifying `k_ext`) and relies on `tuner.py`.
+  - Expose `effective_heat_loss_wk` and `effective_dead_time_hours` solely via `ModelSnapshot`.
 
-## Completed — Rename `slab_tau_hours` & Widen Global Thermal Time Constant Range
+- [ ] **[BRAIN - M-15] Pass Active Model `effective_capacity_kwh_k` to `StrategyContext` (`climate.py`):**
+  - Replace `self._effective_thermal_capacity_kwh_k()` in `StrategyContext` with `snap.effective_capacity_kwh_k` (e.g. `12.65 kWh/K` for `rc_2node` vs static `11.0 kWh/K` config) and unify the `hourly_ext` / fallback energy-need branches.
 
-- [x] **[CONFIG - M-11] Clarify & Rename `slab_tau_hours` to Global Zone Thermal Time Constant (`const.py`, `config_flow.py`, `climate.py`, `translations/`):**
-  - Renamed the UI label/key to `room_tau_hours` (*Global Zone Thermal Time Constant (slab + building)*) while keeping `slab_tau_hours` as a backward-compatible config alias so existing entries migrate seamlessly.
-  - Widened the allowed range in `config_flow.py` to `1.0–120.0 h` (instead of `60.0 h`) to accurately model heavy-inertia / well-insulated buildings when computing $C_{\text{eff}} = \frac{H_{\text{eff}} \cdot \tau}{1000}$.
-
----
-
-## Next — Heat-Balance Projected Temperature, Config Cleanup & Energy Balance Telemetry
-
-- [x] **[CORE - M-10] Pure Heat-Balance Projection & Telemetry Cleanup (`climate.py`, `const.py`, `config_flow.py`, `sensor.py`, `tests/`) :**
-  1. **Remove unused configuration options:** Drop `solar_sensor` (`solar_credit_kwh`), `wind_sensor` (`wind_factor` / `wind_speed`), and `floor_temp_sensor` (`max_floor_temp` / `min_floor_temp` water temperature protection) from `config_flow.py`, `climate.py`, `const.py`, `diagnostics.py`, and translations (silently ignore legacy keys on existing config entries).
-  2. **Compute `temp_projected_ahead` via pure heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$:** Replace the `theta_eff * dT/dt + transit_boost` (and `0.05–0.15 °C/h` fade) logic in `_update_trajectory_projection()` with $T_{\text{proj}} = T_{\text{filtered}} + \frac{E_{\text{slab}} - E_{\text{ext}}}{C_{\text{eff}}}$, eliminating artificial plateaus and double-counting.
-  3. **Expose all heat-balance quantities as diagnostic sensors in Home Assistant:** Add dedicated power sensors (in W) for `P_slab` (heat currently released by the slab), `P_ext` (envelope heat loss), and `P_residual` (unexplained residual gain/loss between observed/real and modeled/projected behavior) so the full thermal balance can be graphed directly in Lovelace.
+- [ ] **[MODELS - M-16] Free-Gain / Solar & Internal Heat Observer (`q_int` from `residual_power_w`) (`models/rc_2node.py`, `strategy.py`):**
+  - Model slow unmodeled gains (solar irradiance, PC/occupancy heat) via a 3rd disturbance state or a rolling 7-day hourly profile of `residual_power_w` so overnight precharge avoids morning overheating on sunny or office days.
 
 ---
 
-## v0.4.4 — Solar-Corrected Mode A, Window Contamination Guard, Smooth Transit Fade & Auto Diffusion Pause
+## Legacy `Gamma1DModel` — Mode A Guard & Delayed Slab Release
 
-- [x] **[CORE - M-09] Review & Field Fixes for v0.4.3 Regulation (`climate.py`, `const.py`, `tests/`) :**
-  - Add accumulated solar credit to the 24h energy balance (fixes `H` underestimation on sunny days).
-  - Reject Mode A sampling windows contaminated by a ventilation event (with `_last_window_open_ts` persisted in `Store`).
-  - Lower Mode A sample EMA weight to `0.05` (`HEAT_LOSS_SAMPLE_EMA_WEIGHT`).
-  - Fade the `E_transit` projection boost linearly over `dT/dt ∈ [0.05, 0.15] °C/h` (no discontinuity).
-  - Use `2 * effective_dead_time` for the relaxed-slab rest guard and move `500.0` to `MAX_HEAT_LOSS_WK`.
-  - Add automatic post-`peak_cycle_cap` slab diffusion pause (`0.5 * effective_dead_time`, clamped `[min_off, 60 min]`, bypassed on comfort/freeze emergency or off-peak).
+- [ ] **[CORE - M-12] Residual-Based Solar / Free-Gain Guard for Mode A (`models/gamma_1d.py`, `tests/`):**
+  - Reject (or down-weight) 24h Mode A heat-loss calibration windows when accumulated positive `residual_power_w` indicates significant unmodeled free gains (solar irradiance, oven, occupancy), preventing systematic underestimation of $H$ under `gamma_1d`.
 
-## v0.4.3 — Non-Circular Heat-Loss Calibration, Unified `C_eff`, `E_transit` Projection & Dead-Time Rest Guard
+---
 
-- [x] **[CORE - M-08] Non-Circular 24h Rolling Energy-Balance Calibration for `H` (`climate.py`, `Store`, `tests/`) :**
-  - Replace circular passive-cooling Mode A with rolling 24h energy balance using persisted `_cumulative_injected_kwh` and `_energy_balance_history`.
-  - Unify `C_eff` across all calculations via `_effective_thermal_capacity_kwh_k()`.
-  - Enrich `temp_projected_ahead` with bounded net `slab_energy_in_transit_kwh / C_eff` (`<= +0.5°C`) when `dT/dt <= 0.05°C/h`.
-  - Require relaxed slab rest (`>= 2 * dead_time`) and zero solar credit before accepting `dead_time_measured_hours` inflection samples.
-  - Remove dead `_async_quota_sensor_changed` callback.
+## Completed Archive
 
-## Next — Peak-Hour Cycle Latch & Unified °C Entry Gate (Eliminate `energy_balance_satisfied` vs `anticipated_drop` Micro-Cycling)
-
-- [x] **[CORE - M-07] Peak-Hour Cycle Latch & Equivalent-°C Entry Gate (`climate.py`, `tests/`) :**
-  - Latch active Peak-hour `anticipated_drop` cycles via `_cycle_start_decision_key` (persisted in `Store`) so rising `E_transit` during the run never aborts the cycle at `t + 1 min` (forcing 30-min micro-cycles instead of completing up to `peak_max_run_duration`).
-  - Keep HC-to-HP handoff clean: cycles started by `off_peak_precharge` are not latched into Peak hours when off-peak ends and balance is already met.
-  - Gate Peak-hour entry in °C (`delta_t_equiv = net_energy_needed_kwh / c_eff >= rule_b_threshold`, unless `comfort_override`) so negligible residual kWh noise never triggers spurious compressor startups.
-  - Added regression tests in `tests/test_v040_predictive_engine.py`.
+- [x] **[v0.9.1]** Unified `_c_slab_kwh_k` and `_c_room_kwh_k` in `Rc2NodeModel` across `_build_snapshot()` and `estimate_energy_need_kwh()`, plus `outdoor_forecast_hourly` fallback and `_slab_power_w = None` startup fix.
+- [x] **[v0.9.0]** Strict separation of responsibilities across `ThermalModelBase`, `climate.py`, and `sensor.py` (polymorphic `self._active_model` + `slab_temp_est` exposure).
+- [x] **[v0.7.0 – v0.8.5]** Pluggable `Rc2NodeModel` (2-node Slab + Room Luenberger observer), parallel `shadow_models` sensors, and `OptionsFlow` Auto-Tuner (`models/tuner.py`) with physical regularization (`tuning_penalty`).
+- [x] **[v0.4.3 – v0.6.x | M-07 .. M-11]** Peak-hour cycle latch, non-circular 24h Mode A energy balance, pure heat-balance projection + `P_slab`/`P_ext`/`P_residual` sensors, and `room_tau_hours` (`1–120 h`).

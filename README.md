@@ -48,8 +48,11 @@ Traditional hydronic heating systems rely on a **Heating Curve (*Loi d'eau*)**, 
 2. **Phase Lag & The Morning Cold Dip**: When a winter night freeze occurs at 04:00 AM, a reactive heating curve responds at 04:00 AM. But with a theta = 2.25 h dead time, heat only emerges into the living space around 06:30 or 07:00 AM—resulting in the infamous morning temperature drop.
 3. **Blindness to Tariff Opportunities**: A heating curve forces heating whenever outdoor temperature is cold, regardless of peak electricity pricing.
 
-### The Solution: Unified Predictive Energy-Balance Engine (`v0.6.0`)
-Instead of varying supply temperature or running a blind midnight-reset quota, **`pwm_floor_heating_thermostat` computes a rolling 24-hour thermal demand curve**, models slab heat diffusion via a **2nd-order gamma kernel**, and projects future room temperature using a pure heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$:
+### The Solution: Pluggable Predictive Thermal Engine (`v0.9.x`)
+Instead of varying supply temperature or running a blind midnight-reset quota, **`pwm_floor_heating_thermostat` computes a rolling 24-hour thermal demand curve** and delegates state estimation, heat-balance projection, and energy-need calculation to a pluggable thermal model:
+* **2-Node RC Model (`rc_2node`, recommended):** Coupled Slab + Room state-space observer (Luenberger filter + 2nd-order Runge-Kutta trajectory projection) estimating live slab temperature (`slab_temp_est`), slab heat release ($P_{\text{slab}}$), and stored slab energy in transit ($E_{\text{transit}}$) with built-in **Auto-Tune** (`OptionsFlow`) over `recorder` history.
+* **1D Gamma Model (`gamma_1d`, legacy):** Kalata $\alpha\text{-}\beta$ observer paired with a 2nd-order gamma slab diffusion kernel and pure heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$.
+* **Shadow Models:** Any model can run passively in parallel (`shadow_models`) to compare 24h `model_error_rms` and projected trajectories before switching `active_model`.
 > `P_need(t) = H_eff * max(0, T_target - T_ext(t))` [kW]
 > `E_net = max(0, ∫ P_need(t) dt - C_eff * (T_cur - T_target) - E_transit)` [kWh]
 
@@ -90,10 +93,11 @@ All time-stamped model state is persisted in Home Assistant's `Store` (`.storage
 | $T_{\text{pred\_now}}(t)$ (`temp_predicted_for_now`) | **°C** | Lagged prediction made at $t - \theta_{\text{eff}}$ for now | Interpolated $T_{\text{proj}}(t - \theta_{\text{eff}})$ |
 | `model_error` | **°C** | Live prediction error | $T_{\text{measured}}(t) - T_{\text{pred\_now}}(t)$ |
 
-#### Companion Diagnostic Sensors (`v0.6.0`)
+#### Companion Diagnostic Sensors (`v0.9.x`)
 | Sensor Key | Unit / Type | Description |
 | :--- | :--- | :--- |
-| `temp_projected_ahead` | °C | Projected room temperature at $t + \theta_{\text{eff}}$ via heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$ |
+| `temp_projected_ahead` | °C | Projected room temperature at $t + \theta_{\text{eff}}$ via active model (`rc_2node` RK2 or `gamma_1d` heat balance) |
+| `slab_temp_est` | °C | Estimated slab temperature from the 2-node RC observer (when `rc_2node` is active) |
 | `temp_predicted_for_now` | °C | Lagged prediction $T_{\text{projected}}(t - \theta_{\text{eff}})$ for direct superposition with actual temperature |
 | `temp_derivative_hourly` | °C/h | Smoothed Kalata hourly temperature slope |
 | `model_error` / `model_error_rms` | °C | Live prediction error and 24h passive-cooling RMS |
