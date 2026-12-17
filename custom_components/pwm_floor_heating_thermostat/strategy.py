@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -72,6 +73,8 @@ class StrategyContext:
     stagger_remaining_sec: int
     thermal_runaway_derivative: float
     thermal_runaway_start_time: datetime | None
+    slab_temp_est: float | None = None
+    predict_trajectory_fn: Callable[[float, list[float] | float, float], list[float]] | None = None
 
 
 @dataclass(slots=True)
@@ -145,6 +148,28 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                     f"Off-peak energy balance met (24h need {ctx.forecast_energy_need_24h_kwh} kWh, "
                     f"in-transit {round(ctx.e_transit_kwh, 2)} kWh, curr {ctx.cur_temp}°C)"
                 )
+            elif (
+                ctx.predict_trajectory_fn is not None
+                and ctx.t_hc_end is not None
+                and ctx.fsm_state not in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
+                and error <= ctx.rule_b_min_threshold
+                and 0.25 <= (ctx.t_hc_end - now_utc).total_seconds() / 3600.0 <= 10.0
+                and (
+                    lambda traj: bool(traj)
+                    and min(traj) >= ctx.target_temp
+                    and traj[-1] >= hc_ceiling
+                )(
+                    ctx.predict_trajectory_fn(
+                        (ctx.t_hc_end - now_utc).total_seconds() / 3600.0, 0.0, 15.0
+                    )
+                )
+            ):
+                should_heat = False
+                decision_key = DECISION_ENERGY_BALANCE_SATISFIED
+                decision_reason = (
+                    f"Off-peak MPC trajectory satisfied (free coast reaches >= {round(hc_ceiling, 2)}°C "
+                    f"by HC end, curr {ctx.cur_temp}°C)"
+                )
             else:
                 min_run_h = ctx.min_cycle_duration.total_seconds() / 3600.0
                 needed_run_h = max(min_run_h, ctx.planned_heating_hours)
@@ -176,8 +201,37 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                         f"target start {target_start.astimezone().strftime('%H:%M')})"
                     )
         else:
-            trajectory_drop = projected_error > rule_b_threshold or (
-                not ctx.in_recovery and error > ctx.rule_b_min_threshold
+            c_eff = ctx.effective_capacity_kwh_k
+            delta_t_equiv = (ctx.net_energy_needed_kwh / c_eff) if c_eff > 0.0 else 0.0
+            mpc_drop = False
+            mpc_overshoot_risk = False
+            if (
+                ctx.predict_trajectory_fn is not None
+                and not ctx.in_recovery
+                and error >= 0.0
+                and ctx.hours_until_next_hc > 0.5
+                and delta_t_equiv >= rule_b_threshold
+            ):
+                sim_h = min(ctx.hours_until_next_hc, max(ctx.effective_dead_time * 1.5, 3.0))
+                traj_free = ctx.predict_trajectory_fn(sim_h, 0.0, 15.0)
+                if traj_free:
+                    mpc_drop = (ctx.target_temp - min(traj_free)) > rule_b_threshold
+                    is_running_now = ctx.fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
+                    if not is_running_now and (projected_error > rule_b_threshold or mpc_drop):
+                        min_steps = max(1, int(round(ctx.min_cycle_duration.total_seconds() / 900.0)))
+                        pulse_h = min(sim_h, max(ctx.effective_dead_time + 1.5, min_steps * 0.25))
+                        n_tot = max(min_steps, int(round(pulse_h / 0.25)))
+                        u_prof = [1.0] * min_steps + [0.0] * max(0, n_tot - min_steps)
+                        traj_pulse = ctx.predict_trajectory_fn(pulse_h, u_prof, 15.0)
+                        if traj_pulse and ctx.hard_overshoot_margin > 0:
+                            mpc_overshoot_risk = max(traj_pulse) >= (
+                                ctx.target_temp + ctx.hard_overshoot_margin
+                            )
+
+            trajectory_drop = (
+                projected_error > rule_b_threshold
+                or mpc_drop
+                or (not ctx.in_recovery and error > ctx.rule_b_min_threshold)
             )
             if trajectory_drop:
                 decision_set_this_tick = True
@@ -187,10 +241,10 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 peak_cycle_latched = (
                     is_running and ctx.cycle_start_decision_key == DECISION_ANTICIPATED_DROP
                 )
-                c_eff = ctx.effective_capacity_kwh_k
-                delta_t_equiv = (ctx.net_energy_needed_kwh / c_eff) if c_eff > 0.0 else 0.0
                 has_meaningful_deficit = delta_t_equiv >= rule_b_threshold
-                if comfort_override or peak_cycle_latched or (has_meaningful_deficit and not near_hc):
+                if comfort_override or peak_cycle_latched or (
+                    has_meaningful_deficit and not near_hc and not mpc_overshoot_risk
+                ):
                     should_heat = True
                     decision_key = DECISION_ANTICIPATED_DROP
                     decision_reason = (

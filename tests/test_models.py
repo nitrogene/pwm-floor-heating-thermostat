@@ -536,3 +536,143 @@ def test_rc2_consistent_c_slab_between_snapshot_and_energy_need() -> None:
     assert snap_fc.slab_energy_in_transit_kwh == snap.slab_energy_in_transit_kwh
 
 
+def test_rc2_ignores_mode_b_online_calibration() -> None:
+    """Rc2NodeModel must not allow Mode B sync_calibration to distort heat_loss_wk (M-14)."""
+    model = Rc2NodeModel(heat_loss_wk=140.0)
+    assert model.supports_online_calibration is False
+    model.sync_calibration(effective_heat_loss_wk=90.0, effective_dead_time_hours=1.5)
+    assert model._heat_loss_wk == 140.0
+    assert model.lookahead_hours == 2.25
+
+
+def test_rc2_free_gain_observer_tracks_and_decays_in_trajectory() -> None:
+    """Rc2NodeModel should track slow _free_gain_w, persist it, and decay it in predict_trajectory (M-16)."""
+    model = Rc2NodeModel(
+        p_chauffe=0.88685,
+        a=0.0642,
+        b=0.07704,
+        k_ext=0.02629,
+        heat_loss_wk=140.0,
+        lookahead_hours=2.25,
+    )
+    t0 = datetime(2026, 12, 17, 13, 0, tzinfo=UTC)
+    for step in range(15):
+        ts = t0 + timedelta(minutes=5 * step)
+        # Room warms up despite compressor OFF (solar gain)
+        snap = model.update(
+            ModelObservation(
+                now_utc=ts,
+                room_temp=19.0 + 0.08 * step,
+                outdoor_temp=5.0,
+                heater_active=False,
+                window_open=False,
+                in_post_airing_recovery=False,
+            )
+        )
+    assert snap.free_gain_w is not None
+    assert snap.free_gain_w > 50.0
+
+    dumped = model.dump_state()
+    assert dumped["free_gain_w"] > 50.0
+    restored = Rc2NodeModel()
+    restored.restore_state(dumped)
+    assert restored._free_gain_w == dumped["free_gain_w"]
+
+
+def test_strategy_mpc_trajectory_peak_and_off_peak() -> None:
+    """evaluate_heating_strategy should use predict_trajectory_fn for Peak & Off-Peak MPC (M-13)."""
+    from custom_components.pwm_floor_heating_thermostat.const import (
+        DECISION_ANTICIPATED_DROP,
+        DECISION_ENERGY_BALANCE_SATISFIED,
+        FSM_IDLE,
+    )
+    from custom_components.pwm_floor_heating_thermostat.strategy import (
+        StrategyContext,
+        evaluate_heating_strategy,
+    )
+
+    now = datetime(2026, 12, 17, 14, 0, tzinfo=UTC)
+    base_kwargs = dict(
+        now_utc=now,
+        cur_temp=19.0,
+        target_temp=19.0,
+        projected_temp=18.9,  # +theta looks fine, but trajectory drops later
+        derivative_smooth=-0.05,
+        model_error_rms=0.10,
+        effective_dead_time=2.0,
+        effective_capacity_kwh_k=12.0,
+        outdoor_ref=4.0,
+        off_peak_active=False,
+        t_hc_end=None,
+        hours_until_next_hc=8.0,
+        forecast_energy_need_24h_kwh=30.0,
+        net_energy_needed_kwh=4.0,  # meaningful deficit before HC (0.33°C >= 0.25°C)
+        planned_heating_hours=0.8,
+        e_transit_kwh=0.0,
+        fsm_state=FSM_IDLE,
+        cycle_start_time=None,
+        cycle_start_decision_key=None,
+        last_stop_time=None,
+        last_stop_decision_key=None,
+        min_cycle_duration=timedelta(minutes=30),
+        min_off_duration=timedelta(minutes=15),
+        peak_max_run_duration=timedelta(minutes=90),
+        max_continuous_run_minutes=120,
+        off_peak_comfort_margin=0.4,
+        outdoor_precharge_max_temp=12.0,
+        comfort_safety_deficit=0.8,
+        rule_b_min_threshold=0.25,
+        hard_overshoot_margin=1.0,
+        sensor_stale=False,
+        cur_temp_ts=now,
+        sensor_stale_timeout_minutes=0,
+        window_open=False,
+        in_recovery=False,
+        stagger_remaining_sec=0,
+        thermal_runaway_derivative=1.5,
+        thermal_runaway_start_time=None,
+    )
+
+    # 1. Free trajectory drops to 18.6°C (< 19.0 - 0.25) before HC, pulse stays <= 19.4°C -> should heat
+    dec = evaluate_heating_strategy(
+        StrategyContext(
+            **base_kwargs,
+            predict_trajectory_fn=lambda h, u=0.0, dt=15.0: (
+                [18.9, 18.6] if u == 0.0 else [19.1, 19.4]
+            ),
+        )
+    )
+    assert dec.should_heat is True
+    assert dec.decision_key == DECISION_ANTICIPATED_DROP
+
+    # 2. Same free drop, but pulse would overshoot >= 20.0°C -> skipped
+    dec_ov = evaluate_heating_strategy(
+        StrategyContext(
+            **base_kwargs,
+            predict_trajectory_fn=lambda h, u=0.0, dt=15.0: (
+                [18.9, 18.6] if u == 0.0 else [19.5, 20.1]
+            ),
+        )
+    )
+    assert dec_ov.should_heat is False
+    assert dec_ov.decision_key == DECISION_ENERGY_BALANCE_SATISFIED
+
+    # 3. Off-peak: free coast reaches >= 19.4°C at HC end -> satisfied
+    hc_kwargs = dict(base_kwargs)
+    hc_kwargs.update(
+        off_peak_active=True,
+        t_hc_end=now + timedelta(hours=4),
+        net_energy_needed_kwh=5.0,
+        planned_heating_hours=1.0,
+    )
+    dec_hc = evaluate_heating_strategy(
+        StrategyContext(
+            **hc_kwargs,
+            predict_trajectory_fn=lambda h, u=0.0, dt=15.0: [19.1, 19.3, 19.45],
+        )
+    )
+    assert dec_hc.should_heat is False
+    assert dec_hc.decision_key == DECISION_ENERGY_BALANCE_SATISFIED
+
+
+

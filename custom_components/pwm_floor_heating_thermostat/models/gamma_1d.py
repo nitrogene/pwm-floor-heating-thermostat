@@ -21,6 +21,7 @@ class Gamma1DModel(ThermalModelBase):
 
     model_id: ClassVar[str] = "gamma_1d"
     display_name: ClassVar[str] = "Gamma 1D + Kalata (Legacy v0.6.2)"
+    supports_online_calibration: ClassVar[bool] = True
     short_label: ClassVar[str] = "Gamma 1D"
     supports_slab_temp: ClassVar[bool] = False
 

@@ -51,6 +51,7 @@ class ModelSnapshot:
     effective_heat_loss_wk: float | None = None
     effective_dead_time_hours: float | None = None
     effective_capacity_kwh_k: float | None = None
+    free_gain_w: float | None = None
 
 
 def resolve_outdoor_series(
@@ -117,6 +118,7 @@ class ThermalModelBase(ABC):
     display_name: ClassVar[str]
     short_label: ClassVar[str] = ""
     supports_slab_temp: ClassVar[bool] = False
+    supports_online_calibration: ClassVar[bool] = False
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> ThermalModelBase:

@@ -551,6 +551,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._slab_power_w: float | None = None
         self._heat_loss_power_w: float | None = None
         self._residual_power_w: float | None = None
+        self._free_gain_w: float | None = None
         self._observer_last_update: datetime | None = None
         self._model_error: float | None = None
         self._model_error_rms: float | None = None
@@ -1180,6 +1181,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             "active_model": self._active_model_id,
             "shadow_models": list(self._shadow_models.keys()),
             "slab_temp_est": self._slab_temp_est,
+            "free_gain_w": self._free_gain_w,
             "heating_hours_done_today": round(run_hours, 2),
             "window_detection_active": window_detection_active,
             "window_open_detected": self._window_open,
@@ -1644,6 +1646,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self._effective_heat_loss = snap.effective_heat_loss_wk
         if snap.effective_dead_time_hours is not None:
             self._effective_dead_time = snap.effective_dead_time_hours
+        self._free_gain_w = snap.free_gain_w
 
     def _update_trajectory_projection(self, now: datetime) -> None:
         """Delegate state estimation and trajectory projection to the active thermal model."""
@@ -1750,10 +1753,11 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 ):
                     self._outdoor_sensor_stale = True
 
-        # 1. Evaluate effective dead time theta (Soft Self-Adaptation)
+        # 1. Evaluate effective dead time theta (only for models supporting online calibration)
         self._effective_dead_time = self._dead_time
         if (
-            self._auto_calibrate_dead_time
+            self._active_model.supports_online_calibration
+            and self._auto_calibrate_dead_time
             and self._dead_time_measured_hours is not None
             and self._dead_time_samples_count >= DEAD_TIME_MIN_SAMPLES
         ):
@@ -1773,30 +1777,31 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         # 3. Evaluate ventilation / window open state (using updated _temp_history and _derivative_smooth)
         self._check_window_open_state(now_utc)
 
-        # 4. Mode B Soft Self-Adaptation: evaluate effective heat loss H
-        self._effective_heat_loss = self._heat_loss
-        if (
-            self._auto_calibrate_heat_loss
-            and self._heat_loss_measured_wk is not None
-            and self._heat_loss_samples_count >= AUTO_CALIBRATE_MIN_SAMPLES
-        ):
-            if self._heat_loss_samples_count >= self._heat_loss_confidence_samples:
-                # Enforce realistic lower bound (>= 50% of configured baseline H, and >= MIN_HEAT_LOSS_WK)
-                min_h_floor = max(MIN_HEAT_LOSS_WK, round(MIN_HEAT_LOSS_RATIO * self._heat_loss, 1))
-                self._effective_heat_loss = round(
-                    max(min_h_floor, self._heat_loss_measured_wk), 1
-                )
-            else:
-                # Soft progressive adaptation (clamped within +/-20% of baseline)
-                min_h = round((1.0 - AUTO_CALIBRATE_MAX_DEVIATION) * self._heat_loss, 1)
-                max_h = round((1.0 + AUTO_CALIBRATE_MAX_DEVIATION) * self._heat_loss, 1)
-                self._effective_heat_loss = round(
-                    max(min_h, min(max_h, self._heat_loss_measured_wk)), 1
-                )
-        self._active_model.sync_calibration(
-            effective_heat_loss_wk=self._effective_heat_loss,
-            effective_dead_time_hours=self._effective_dead_time,
-        )
+        # 4. Mode B Soft Self-Adaptation: only for models supporting online calibration
+        if self._active_model.supports_online_calibration:
+            self._effective_heat_loss = self._heat_loss
+            if (
+                self._auto_calibrate_heat_loss
+                and self._heat_loss_measured_wk is not None
+                and self._heat_loss_samples_count >= AUTO_CALIBRATE_MIN_SAMPLES
+            ):
+                if self._heat_loss_samples_count >= self._heat_loss_confidence_samples:
+                    # Enforce realistic lower bound (>= 50% of configured baseline H, and >= MIN_HEAT_LOSS_WK)
+                    min_h_floor = max(MIN_HEAT_LOSS_WK, round(MIN_HEAT_LOSS_RATIO * self._heat_loss, 1))
+                    self._effective_heat_loss = round(
+                        max(min_h_floor, self._heat_loss_measured_wk), 1
+                    )
+                else:
+                    # Soft progressive adaptation (clamped within +/-20% of baseline)
+                    min_h = round((1.0 - AUTO_CALIBRATE_MAX_DEVIATION) * self._heat_loss, 1)
+                    max_h = round((1.0 + AUTO_CALIBRATE_MAX_DEVIATION) * self._heat_loss, 1)
+                    self._effective_heat_loss = round(
+                        max(min_h, min(max_h, self._heat_loss_measured_wk)), 1
+                    )
+            self._active_model.sync_calibration(
+                effective_heat_loss_wk=self._effective_heat_loss,
+                effective_dead_time_hours=self._effective_dead_time,
+            )
 
         # 5. Check Off-Peak tariff active state
         off_peak_active = False
@@ -1814,7 +1819,11 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
         self._forecast_energy_need_24h_kwh = max(0.0, round(raw_24h_kwh, 2))
         power_kw = max(0.1, self._power_watts / 1000.0)
-        c_eff = self._effective_thermal_capacity_kwh_k()
+        c_eff = (
+            self._active_model_capacity_kwh_k
+            if self._active_model_capacity_kwh_k is not None
+            else self._effective_thermal_capacity_kwh_k()
+        )
         e_transit = self._slab_energy_in_transit_kwh
         room_excess_kwh = (
             c_eff * (self._cur_temp - self._target_temp) if self._cur_temp is not None else 0.0
@@ -1863,6 +1872,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             )
         )
 
+        model_obs = self._build_model_observation(now_utc)
         decision = evaluate_heating_strategy(
             StrategyContext(
                 now_utc=now_utc,
@@ -1905,6 +1915,10 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 ),
                 thermal_runaway_derivative=self._thermal_runaway_derivative,
                 thermal_runaway_start_time=self._thermal_runaway_start_time,
+                slab_temp_est=self._slab_temp_est,
+                predict_trajectory_fn=lambda h, u=0.0, dt=15.0: self._active_model.predict_trajectory(
+                    model_obs, h, u, dt
+                ),
             )
         )
         should_heat = decision.should_heat

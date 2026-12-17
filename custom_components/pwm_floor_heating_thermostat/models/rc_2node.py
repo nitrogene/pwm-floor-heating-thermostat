@@ -53,6 +53,7 @@ class Rc2NodeModel(ThermalModelBase):
         self._last_update: datetime | None = None
         self._last_window_ts: datetime | None = None
         self._derivative_smooth: float = 0.0
+        self._free_gain_w: float = 0.0
 
         # Projection and error tracking
         self._projection_history: list[tuple[datetime, float]] = []
@@ -168,6 +169,16 @@ class Rc2NodeModel(ThermalModelBase):
                         -2.5,
                         min(2.5, self._derivative_smooth + alpha_v * (dr - self._derivative_smooth)),
                     )
+                    if t_obs is not None:
+                        c_room_wh_k = self._c_room_kwh_k * 1000.0
+                        slab_w_now = max(0.0, self._b * c_room_wh_k * (self._t_slab - float(t_obs)))
+                        loss_w_now = self._heat_loss_wk * max(0.0, float(t_obs) - t_ext)
+                        res_w_now = (c_room_wh_k * self._derivative_smooth) - (slab_w_now - loss_w_now)
+                        alpha_fg = min(0.05, dt_h / 4.0)
+                        self._free_gain_w = max(
+                            -300.0,
+                            min(1500.0, self._free_gain_w + alpha_fg * (res_w_now - self._free_gain_w)),
+                        )
                 self._last_update = now
 
         # Forward projection at lookahead_hours assuming compressor OFF (u = 0)
@@ -259,6 +270,7 @@ class Rc2NodeModel(ThermalModelBase):
             effective_heat_loss_wk=round(self._heat_loss_wk, 1),
             effective_dead_time_hours=round(self._lookahead_hours, 2),
             effective_capacity_kwh_k=round(c_room_kwh_k + c_slab_kwh_k, 2),
+            free_gain_w=round(self._free_gain_w, 1),
         )
 
     def predict_trajectory(
@@ -288,8 +300,13 @@ class Rc2NodeModel(ThermalModelBase):
             else tr + (self._k_ext / self._b) * max(0.0, tr - t_ext_series[0])
         )
 
+        c_room_wh_k = self._c_room_kwh_k * 1000.0
+        q_int_base = (self._free_gain_w / c_room_wh_k) if c_room_wh_k > 0 else 0.0
+
         out: list[float] = []
         for step in range(n_steps):
+            t_h = (step + 0.5) * dt_h
+            q_int_step = q_int_base * math.exp(-t_h / 2.0)
             ts, tr = self._rk2_step(
                 ts,
                 tr,
@@ -298,6 +315,7 @@ class Rc2NodeModel(ThermalModelBase):
                 t_ext_series[step + 1],
                 dt_h,
             )
+            tr += dt_h * q_int_step
             out.append(round(tr, 3))
         return out
 
@@ -355,6 +373,7 @@ class Rc2NodeModel(ThermalModelBase):
             "model_error_rms": self._model_error_rms,
             "projection_history": [[t.isoformat(), v] for t, v in self._projection_history],
             "model_error_history": [[t.isoformat(), v] for t, v in self._model_error_history],
+            "free_gain_w": self._free_gain_w,
         }
 
     def restore_state(self, data: dict[str, Any]) -> None:
@@ -370,6 +389,7 @@ class Rc2NodeModel(ThermalModelBase):
         )
         self._model_error = float(data["model_error"]) if data.get("model_error") is not None else None
         self._model_error_rms = float(data["model_error_rms"]) if data.get("model_error_rms") is not None else None
+        self._free_gain_w = max(-300.0, min(1500.0, float(data.get("free_gain_w", 0.0) or 0.0)))
 
         if isinstance(data.get("last_update"), str):
             self._last_update = datetime.fromisoformat(data["last_update"])

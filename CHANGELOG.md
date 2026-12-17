@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.10.0] - 2026-12-17
+
+### Added
+- **Trajectory-Based MPC in `strategy.py` (`[BRAIN - M-13]`)**: Added model-agnostic `predict_trajectory_fn` and `slab_temp_est` to `StrategyContext`. Off-Peak precharge now skips when free-coast simulation satisfies `target_temp` and `hc_ceiling` at `t_hc_end`, and Peak-hour Rule B uses multi-step forward simulation to detect upcoming drops and block startups that would overshoot `target + hard_overshoot_margin`.
+- **Free-Gain Observer `q_int` in `Rc2NodeModel` (`[MODELS - M-16]`)**: Added slow 4h EMA tracking of `_free_gain_w` (`[-300, +1500] W`) from `residual_power_w`, persisted in `Store`, exposed via `ModelSnapshot.free_gain_w` and climate attributes, and exponentially decayed (`exp(-t / 2h)`) in `predict_trajectory()`.
+
+### Changed
+- **Model Ownership of Online Calibration (`[MODELS - M-14]`)**: Added `supports_online_calibration` on `ThermalModelBase` (`True` on `Gamma1DModel`, `False` on `Rc2NodeModel`) so `climate.py` no longer applies Mode B `heat_loss`/`dead_time` overrides or `sync_calibration()` to `Rc2NodeModel`, protecting `C_room = H / k_ext`.
+- **Active Model Effective Capacity in `StrategyContext` (`[BRAIN - M-15]`)**: Passed `ModelSnapshot.effective_capacity_kwh_k` (via `_active_model_capacity_kwh_k`) to `evaluate_heating_strategy()` instead of the static config value.
+
+### Fixed
+- **Zero-Watt Startup Spike (`climate.py`)**: Initialized `self._slab_power_w: float | None = None` (matching `_heat_loss_power_w` and `_residual_power_w`) to prevent a `0.0 W` spike during the first 5 seconds of Home Assistant startup.
+- **Hassfest Brand Cleanup (`brand/`)**: Removed duplicate `dark_icon*`, `dark_logo*`, and `logo*` files identical to `icon.png` / `icon@2x.png`.
+
+---
+
 ## [0.9.1] - 2026-12-17
 
 ### Fixed
