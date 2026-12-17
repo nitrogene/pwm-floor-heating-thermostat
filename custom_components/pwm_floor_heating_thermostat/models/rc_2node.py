@@ -211,15 +211,21 @@ class Rc2NodeModel(ThermalModelBase):
         slab_power_w: float | None = None
         heat_loss_w: float | None = None
         residual_w: float | None = None
+        slab_energy_in_transit_kwh: float | None = None
 
         if t_room is not None and self._t_slab is not None:
             # Derived effective room capacity from heat_loss_wk / k_ext (kWh/K -> Wh/K)
             c_room_wh_k = (self._heat_loss_wk / self._k_ext) if self._k_ext > 0 else 1000.0
+            c_slab_kwh_k = (self._power_watts / 1000.0) / self._p_chauffe if self._p_chauffe > 0 else 0.0
             slab_power_w = round(max(0.0, self._b * c_room_wh_k * (self._t_slab - t_room)), 1)
             if t_ext is not None:
                 heat_loss_w = round(self._heat_loss_wk * max(0.0, t_room - t_ext), 1)
                 net_w = c_room_wh_k * self._derivative_smooth
                 residual_w = round(net_w - (slab_power_w - heat_loss_w), 1)
+                t_slab_eq = t_room + (self._k_ext / self._b) * max(0.0, t_room - t_ext)
+                slab_energy_in_transit_kwh = round(c_slab_kwh_k * max(0.0, self._t_slab - t_slab_eq), 2)
+            else:
+                slab_energy_in_transit_kwh = round(c_slab_kwh_k * max(0.0, self._t_slab - t_room), 2)
 
         return ModelSnapshot(
             filtered_temp=round(self._t_room_est, 2) if self._t_room_est is not None else t_room,
@@ -232,7 +238,7 @@ class Rc2NodeModel(ThermalModelBase):
             slab_power_w=slab_power_w,
             heat_loss_power_w=heat_loss_w,
             residual_power_w=residual_w,
-            slab_energy_in_transit_kwh=None,
+            slab_energy_in_transit_kwh=slab_energy_in_transit_kwh,
             effective_heat_loss_wk=round(self._heat_loss_wk, 1),
             effective_dead_time_hours=round(self._lookahead_hours, 2),
         )

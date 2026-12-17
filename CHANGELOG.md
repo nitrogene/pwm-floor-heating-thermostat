@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.8.5] - 2026-12-17
+
+### Changed
+- **Decouple `slab_power_w` & Active Model State (`climate.py`)**: Removed `self._slab_power_w` assignment from `_record_slab_energy_pulse()`, generalized `self._active_model: ThermalModelBase | None`, and updated `INTEGRATION_VERSION` in `const.py` to match `manifest.json`.
+- **Expose `slab_energy_in_transit_kwh` in `Rc2NodeModel` (`models/rc_2node.py`)**: Computed excess slab thermal energy above steady-state cooling (`c_slab * max(0, T_slab - T_slab_eq)`) directly from the 2-node observer state instead of relying on Gamma 1D pulses.
+
+---
+
 ## [0.8.4] - 2026-12-17
 
 ### Fixed

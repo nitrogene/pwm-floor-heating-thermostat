@@ -189,6 +189,7 @@ from .const import (
     MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K,
     MIN_HEAT_LOSS_RATIO,
     MIN_HEAT_LOSS_WK,
+    MODEL_GAMMA_1D,
     MODEL_RC_2NODE,
     MULTI_ZONE_STARTUP_COOLDOWN_SECONDS,
     WEATHER_FORECAST_CACHE_TTL_SECONDS,
@@ -440,9 +441,9 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
         # Pluggable thermal model & Shadow observers
         self._active_model_id: str = str(config.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL))
-        self._rc2_active_model: Rc2NodeModel | None = (
-            self._build_model_instance(MODEL_RC_2NODE, config)  # type: ignore[assignment]
-            if self._active_model_id == MODEL_RC_2NODE
+        self._active_model: ThermalModelBase | None = (
+            self._build_model_instance(self._active_model_id, config)
+            if self._active_model_id != MODEL_GAMMA_1D
             else None
         )
         shadow_ids = [
@@ -665,7 +666,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 self._window_recovery_until.isoformat() if self._window_recovery_until else None
             ),
             "active_model_state": (
-                self._rc2_active_model.dump_state() if self._rc2_active_model is not None else None
+                self._active_model.dump_state() if self._active_model is not None else None
             ),
             "shadow_models_state": {
                 mid: model.dump_state() for mid, model in self._shadow_models.items()
@@ -840,8 +841,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         if self._slab_energy_pulses:
             self._slab_energy_in_transit_kwh = self._compute_slab_energy_in_transit(now)
 
-        if self._rc2_active_model is not None and isinstance(data.get("active_model_state"), dict):
-            self._rc2_active_model.restore_state(data["active_model_state"])
+        if self._active_model is not None and isinstance(data.get("active_model_state"), dict):
+            self._active_model.restore_state(data["active_model_state"])
 
         shadow_states = data.get("shadow_models_state")
         if isinstance(shadow_states, dict):
@@ -1561,9 +1562,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         else:
             self._last_energy_tick_ts = None
 
-        self._slab_energy_in_transit_kwh = self._compute_slab_energy_in_transit(now_utc)
-        if self._active_model_id != MODEL_RC_2NODE:
-            self._slab_power_w = self._compute_slab_power_w(now_utc)
+        if self._active_model is None:
+            self._slab_energy_in_transit_kwh = self._compute_slab_energy_in_transit(now_utc)
 
     def _slab_pulse_window_hours(self) -> tuple[float, float, float]:
         """Return (delay_h, tau_diff_h, prune_horizon_h) for the 2nd-order gamma slab kernel."""
@@ -1735,10 +1735,10 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             for mid, smodel in self._shadow_models.items():
                 self._shadow_snapshots[mid] = smodel.update(shadow_obs)
 
-        # Delegate active observer to RC 2-node model when selected
-        if self._active_model_id == MODEL_RC_2NODE and self._rc2_active_model is not None:
+        # Delegate active observer to pluggable model when configured
+        if self._active_model is not None:
             active_obs = self._build_model_observation(now)
-            snap = self._rc2_active_model.update(active_obs)
+            snap = self._active_model.update(active_obs)
             self._filtered_temp = snap.filtered_temp
             self._derivative_smooth = snap.derivative_hourly or 0.0
             self._temp_derivative = self._derivative_smooth
@@ -1749,6 +1749,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self._slab_power_w = snap.slab_power_w if snap.slab_power_w is not None else 0.0
             self._heat_loss_power_w = snap.heat_loss_power_w
             self._residual_power_w = snap.residual_power_w
+            if snap.slab_energy_in_transit_kwh is not None:
+                self._slab_energy_in_transit_kwh = snap.slab_energy_in_transit_kwh
             self._observer_last_update = now
             self._schedule_state_save()
             return
