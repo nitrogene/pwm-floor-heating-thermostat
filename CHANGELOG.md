@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.9.1] - 2026-12-17
+
+### Fixed
+- **Consistent `C_slab` & `C_room` Factorization in `Rc2NodeModel` (`models/rc_2node.py`)**: Extracted `_c_slab_kwh_k` (`power_watts / 1000 / p_chauffe`) and `_c_room_kwh_k` (`heat_loss_wk / 1000 / k_ext`, with `> 0` guards) as single-source properties shared by `_build_snapshot()` and `estimate_energy_need_kwh()`, eliminating divergence between `slab_energy_in_transit_kwh`, `effective_capacity_kwh_k`, and `planned_heating_hours`.
+- **Hourly Forecast Fallback for `slab_energy_in_transit_kwh` (`models/rc_2node.py`)**: Used `obs.outdoor_forecast_hourly[0][1]` in `_build_snapshot()` when `outdoor_temp` is unavailable so equilibrium slab offset stays accurate without hardcoding a static fallback.
+
+---
+
 ## [0.9.0] - 2026-12-17
 
 ### Changed

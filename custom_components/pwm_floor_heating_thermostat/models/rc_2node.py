@@ -95,6 +95,16 @@ class Rc2NodeModel(ThermalModelBase):
         """Default projection horizon (hours)."""
         return self._lookahead_hours
 
+    @property
+    def _c_room_kwh_k(self) -> float:
+        """Effective room thermal capacity (kWh/K) derived from heat_loss_wk / k_ext."""
+        return (self._heat_loss_wk / 1000.0) / self._k_ext if self._k_ext > 0 else 1.0
+
+    @property
+    def _c_slab_kwh_k(self) -> float:
+        """Effective slab thermal capacity (kWh/K) derived from power_watts / p_chauffe."""
+        return (self._power_watts / 1000.0) / self._p_chauffe if self._p_chauffe > 0 else 0.0
+
     def _rk2_step(
         self,
         t_slab: float,
@@ -215,10 +225,11 @@ class Rc2NodeModel(ThermalModelBase):
         residual_w: float | None = None
         slab_energy_in_transit_kwh: float | None = None
 
+        c_room_kwh_k = self._c_room_kwh_k
+        c_slab_kwh_k = self._c_slab_kwh_k
+
         if t_room is not None and self._t_slab is not None:
-            # Derived effective room capacity from heat_loss_wk / k_ext (kWh/K -> Wh/K)
-            c_room_wh_k = (self._heat_loss_wk / self._k_ext) if self._k_ext > 0 else 1000.0
-            c_slab_kwh_k = (self._power_watts / 1000.0) / self._p_chauffe if self._p_chauffe > 0 else 0.0
+            c_room_wh_k = c_room_kwh_k * 1000.0
             slab_power_w = round(max(0.0, self._b * c_room_wh_k * (self._t_slab - t_room)), 1)
             if t_ext is not None:
                 heat_loss_w = round(self._heat_loss_wk * max(0.0, t_room - t_ext), 1)
@@ -226,11 +237,12 @@ class Rc2NodeModel(ThermalModelBase):
                 residual_w = round(net_w - (slab_power_w - heat_loss_w), 1)
                 t_slab_eq = t_room + (self._k_ext / self._b) * max(0.0, t_room - t_ext)
                 slab_energy_in_transit_kwh = round(c_slab_kwh_k * max(0.0, self._t_slab - t_slab_eq), 2)
+            elif obs.outdoor_forecast_hourly:
+                t_ext_fc = obs.outdoor_forecast_hourly[0][1]
+                t_slab_eq = t_room + (self._k_ext / self._b) * max(0.0, t_room - t_ext_fc)
+                slab_energy_in_transit_kwh = round(c_slab_kwh_k * max(0.0, self._t_slab - t_slab_eq), 2)
             else:
                 slab_energy_in_transit_kwh = round(c_slab_kwh_k * max(0.0, self._t_slab - t_room), 2)
-
-        c_room_kwh_k = (self._heat_loss_wk / 1000.0) / self._k_ext if self._k_ext > 0 else 1.0
-        c_slab_kwh_k = (self._power_watts / 1000.0) / self._p_chauffe if self._p_chauffe > 0 else 0.0
 
         return ModelSnapshot(
             filtered_temp=round(self._t_room_est, 2) if self._t_room_est is not None else t_room,
@@ -319,8 +331,8 @@ class Rc2NodeModel(ThermalModelBase):
         # Subtract stored slab thermal excess above equilibrium at target_temp
         stored_excess_kwh = 0.0
         if self._t_slab is not None and obs.room_temp is not None:
-            c_room_kwh_k = (self._heat_loss_wk / 1000.0) / self._k_ext
-            c_slab_kwh_k = c_room_kwh_k * (self._b / self._a)
+            c_room_kwh_k = self._c_room_kwh_k
+            c_slab_kwh_k = self._c_slab_kwh_k
             t_ext_now = obs.outdoor_temp if obs.outdoor_temp is not None else temps[0]
             t_slab_eq = target_temp + (self._k_ext / self._b) * max(0.0, target_temp - t_ext_now)
             stored_excess_kwh = (

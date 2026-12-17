@@ -484,3 +484,55 @@ def test_climate_always_uses_active_model_and_migrates_legacy_gamma_store() -> N
     assert t._model_error_rms == 0.25
     assert t._slab_energy_in_transit_kwh > 2.0
 
+
+def test_rc2_consistent_c_slab_between_snapshot_and_energy_need() -> None:
+    """_build_snapshot and estimate_energy_need_kwh must share _c_slab_kwh_k = P_kw / p_chauffe."""
+    # Bureau-like parameters where C_room*(b/a) != P_kw/p_chauffe
+    model = Rc2NodeModel(
+        p_chauffe=0.51185,
+        a=0.01238,
+        b=0.09225,
+        k_ext=0.01363,
+        power_watts=3250.0,
+        heat_loss_wk=19.0,
+        lookahead_hours=1.75,
+    )
+    t0 = datetime(2026, 12, 17, 20, 0, tzinfo=UTC)
+    obs = ModelObservation(
+        now_utc=t0,
+        room_temp=19.0,
+        outdoor_temp=5.0,
+        heater_active=False,
+        window_open=False,
+        in_post_airing_recovery=False,
+    )
+    model.update(obs)
+    # Force slab +2.0°C above equilibrium at 19.0°C
+    t_slab_eq = 19.0 + (0.01363 / 0.09225) * (19.0 - 5.0)
+    model._t_slab = t_slab_eq + 2.0
+
+    snap = model._build_snapshot(obs)
+    expected_c_slab = (3250.0 / 1000.0) / 0.51185
+    assert snap.slab_energy_in_transit_kwh == round(expected_c_slab * 2.0, 2)
+
+    # Energy need over 1h at constant 5°C: gross = 0.019*(19-5)*1 = 0.266 kWh < stored_excess (~12.7 kWh) -> 0.0
+    # At +20h with 19-5=14°C delta: gross = 0.266 * 20 = 5.32; stored = expected_c_slab * 2.0 (~12.70)
+    # With 60h: gross = 0.266 * 60 = 15.96 kWh; net must equal 15.96 - expected_c_slab * 2.0
+    need = model.estimate_energy_need_kwh(obs, target_temp=19.0, horizon_hours=60.0)
+    expected_gross = (19.0 * 14.0 / 1000.0) * 60.0
+    assert abs(need - round(expected_gross - expected_c_slab * 2.0, 3)) < 1e-3
+
+    # Fallback with outdoor_temp=None and outdoor_forecast_hourly must match outdoor_temp=5.0
+    obs_no_ext = ModelObservation(
+        now_utc=t0,
+        room_temp=19.0,
+        outdoor_temp=None,
+        heater_active=False,
+        window_open=False,
+        in_post_airing_recovery=False,
+        outdoor_forecast_hourly=[(t0, 5.0)],
+    )
+    snap_fc = model._build_snapshot(obs_no_ext)
+    assert snap_fc.slab_energy_in_transit_kwh == snap.slab_energy_in_transit_kwh
+
+
