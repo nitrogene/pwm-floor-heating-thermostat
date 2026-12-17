@@ -2,7 +2,6 @@
   "domain": "pwm_floor_heating_thermostat",
   "name": "PWM Floor Heating Thermostat",
   "after_dependencies": ["recorder"],
-  "categories": ["climate"],
   "codeowners": ["@nitrogene"],
   "config_flow": true,
   "dependencies": [],
