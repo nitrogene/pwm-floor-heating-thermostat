@@ -1635,7 +1635,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._model_error = snap.model_error
         self._model_error_rms = snap.model_error_rms
         self._slab_temp_est = snap.slab_temp_est
-        self._slab_power_w = snap.slab_power_w if snap.slab_power_w is not None else 0.0
+        self._slab_power_w = snap.slab_power_w
         self._heat_loss_power_w = snap.heat_loss_power_w
         self._residual_power_w = snap.residual_power_w
         if snap.slab_energy_in_transit_kwh is not None:
