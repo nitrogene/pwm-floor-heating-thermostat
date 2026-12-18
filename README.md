@@ -48,10 +48,10 @@ Traditional hydronic heating systems rely on a **Heating Curve (*Loi d'eau*)**, 
 2. **Phase Lag & The Morning Cold Dip**: When a winter night freeze occurs at 04:00 AM, a reactive heating curve responds at 04:00 AM. But with a theta = 2.25 h dead time, heat only emerges into the living space around 06:30 or 07:00 AM—resulting in the infamous morning temperature drop.
 3. **Blindness to Tariff Opportunities**: A heating curve forces heating whenever outdoor temperature is cold, regardless of peak electricity pricing.
 
-### The Solution: Pluggable Predictive Thermal Engine (`v0.9.x`)
-Instead of varying supply temperature or running a blind midnight-reset quota, **`pwm_floor_heating_thermostat` computes a rolling 24-hour thermal demand curve** and delegates state estimation, heat-balance projection, and energy-need calculation to a pluggable thermal model:
-* **2-Node RC Model (`rc_2node`, recommended):** Coupled Slab + Room state-space observer (Luenberger filter + 2nd-order Runge-Kutta trajectory projection) estimating live slab temperature (`slab_temp_est`), slab heat release ($P_{\text{slab}}$), and stored slab energy in transit ($E_{\text{transit}}$) with built-in **Auto-Tune** (`OptionsFlow`) over `recorder` history.
-* **1D Gamma Model (`gamma_1d`, legacy):** Kalata $\alpha\text{-}\beta$ observer paired with a 2nd-order gamma slab diffusion kernel and pure heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$.
+### The Solution: Pluggable Predictive Thermal Engine & Trajectory MPC (`v0.10.0`)
+Instead of varying supply temperature or running a blind midnight-reset quota, **`pwm_floor_heating_thermostat` computes a rolling 24-hour thermal demand curve** and delegates state estimation, trajectory simulation, and energy-need calculation to a pluggable thermal model:
+* **2-Node RC Model (`rc_2node`, recommended):** Coupled Slab + Room state-space observer (Luenberger filter + 2nd-order Runge-Kutta trajectory projection) estimating live slab temperature (`slab_temp_est`), slab heat release ($P_{\text{slab}}$), stored slab energy in transit ($E_{\text{transit}}$), and slow free gains (`free_gain_w`, 4h EMA of $P_{\text{residual}}$ decaying over 2h in projections), calibrated via built-in **Auto-Tune** (`OptionsFlow`) over `recorder` history.
+* **1D Gamma Model (`gamma_1d`, legacy):** Kalata $\alpha\text{-}\beta$ observer paired with a 2nd-order gamma slab diffusion kernel, pure heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$, and optional online Mode A/B calibration (`supports_online_calibration = True`).
 * **Shadow Models:** Any model can run passively in parallel (`shadow_models`) to compare 24h `model_error_rms` and projected trajectories before switching `active_model`.
 > `P_need(t) = H_eff * max(0, T_target - T_ext(t))` [kW]
 > `E_net = max(0, ∫ P_need(t) dt - C_eff * (T_cur - T_target) - E_transit)` [kWh]
@@ -62,21 +62,21 @@ Instead of varying supply temperature or running a blind midnight-reset quota, *
 3. **Tier 3 (`kalata_derivative` — Degraded Fallback):** Observed passive cooling derivative $dT/dt$ from the Kalata observer ($P \approx -C_{\text{eff}} \cdot dT/dt$) if `outdoor_sensor` is also unavailable or stale.
 
 #### Unified Off-Peak (HC) & Peak (HP) Regulation
-* **Off-Peak (HC) End-of-Window Scheduling:** Computes the exact energy required until the next off-peak slot, subtracts current excess room heat and $E_{\text{transit}}$, and schedules the required heating pulse(s) toward the **end of the off-peak window** (minimizing overnight losses and delivering comfort at wake-up). Strictly capped by a configurable `off_peak_comfort_margin` (default **`+0.3°C`**) so rooms never overshoot into the hard ceiling (`+1.0°C`).
-* **Peak (HP) Strict Top-Up:** Only triggers short top-up cycles (`peak_max_run_duration`, default `45 min`) if the trajectory drops **and** an energy deficit is predicted before the next off-peak window (preserving `-1.5°C` emergency and `-0.8°C` comfort safety overrides).
+* **Off-Peak (HC) End-of-Window Scheduling & MPC Check:** Computes the exact energy required until the next off-peak slot, subtracts current excess room heat and $E_{\text{transit}}$, and schedules the required heating pulse(s) toward the **end of the off-peak window**. Before starting, forward free-coast simulation (`predict_trajectory`) verifies whether the room already reaches `target + off_peak_comfort_margin` (default **`+0.3°C`**) by `t_hc_end` without running the compressor.
+* **Peak (HP) Strict Top-Up & Trajectory Guard:** Only triggers short top-up cycles (`peak_max_run_duration`, default `45 min`) if an energy deficit exists before the next off-peak window **and** the trajectory (`+θ` or forward simulation up to `max(1.5·θ, 3h)`) drops below threshold — while blocking startups whose simulated minimum cycle would breach `target + hard_overshoot_margin` (preserving `-1.5°C` emergency and `-0.8°C` comfort safety overrides).
 
 #### Zero-Impact Home Assistant Restart Persistence
 All time-stamped model state is persisted in Home Assistant's `Store` (`.storage/pwm_floor_heating.<unique_id>`) and flushed on `EVENT_HOMEASSISTANT_STOP`: Danfoss FSM locks (`30 min` ON / `15 min` OFF), timestamped slab energy-in-transit pulses (`E_transit`), rolling 24h `outdoor_sensor` history, cached hourly weather curve, Kalata observer state, and open-window / post-airing recovery windows (`_window_recovery_until`). Elapsed downtime is accurately subtracted on boot.
 
-#### Thermodynamic Model Parameters & Calculated Quantities (`v0.6.0`)
+#### Thermodynamic Model Parameters & Calculated Quantities (`v0.10.0`)
 
 ##### 1. Input Parameters (Configured per Zone)
 | Parameter | Unit | Role | Typical Values / Source |
 | :--- | :---: | :--- | :--- |
 | `power_watts` ($P_{\text{comp}}$) | **W** | Useful thermal power delivered to the slab when the compressor is running | Heat pump thermal output ($\text{elec} \times \text{COP}$) / loop share |
-| `heat_loss_wk` ($H_0$) | **W/K** | Baseline envelope heat-loss coefficient toward outdoors | Initial reference (refined automatically by Mode A/B) |
-| `thermal_capacity_kwh_k` ($C_{\text{eff}}$) | **kWh/K** | Decoupled zone thermal capacity (slab + walls + air), independent of $H_{\text{eff}}$ | e.g. `~8.5 kWh/K` (living room), `~3.5 kWh/K` (bedroom), `~2.5 kWh/K` (office) |
-| `dead_time_hours` ($\theta_0$) | **h** | Initial slab transport dead-time delay | e.g. `1.5–2.25 h` (refined automatically by Mode B) |
+| `heat_loss_wk` ($H_0$) | **W/K** | Baseline envelope heat-loss coefficient toward outdoors | Initial reference (Mode A/B applies to `gamma_1d` only; `rc_2node` uses Auto-Tune) |
+| `thermal_capacity_kwh_k` ($C_{\text{eff}}$) | **kWh/K** | Decoupled zone thermal capacity (slab + walls + air) | e.g. `~8.5 kWh/K` (living room), `~3.5 kWh/K` (bedroom), `~2.5 kWh/K` (office); overridden by $C_{\text{room}} + C_{\text{slab}}$ under `rc_2node` |
+| `dead_time_hours` ($\theta_0$) | **h** | Initial slab transport dead-time delay / `rc_2node` lookahead horizon | e.g. `1.5–2.25 h` (Mode B applies to `gamma_1d` only) |
 
 ##### 2. Calculated & Auto-Calibrated Quantities
 | Quantity | Unit | Role | Formula |
@@ -93,11 +93,12 @@ All time-stamped model state is persisted in Home Assistant's `Store` (`.storage
 | $T_{\text{pred\_now}}(t)$ (`temp_predicted_for_now`) | **°C** | Lagged prediction made at $t - \theta_{\text{eff}}$ for now | Interpolated $T_{\text{proj}}(t - \theta_{\text{eff}})$ |
 | `model_error` | **°C** | Live prediction error | $T_{\text{measured}}(t) - T_{\text{pred\_now}}(t)$ |
 
-#### Companion Diagnostic Sensors (`v0.9.x`)
+#### Companion Diagnostic Sensors (`v0.10.0`)
 | Sensor Key | Unit / Type | Description |
 | :--- | :--- | :--- |
 | `temp_projected_ahead` | °C | Projected room temperature at $t + \theta_{\text{eff}}$ via active model (`rc_2node` RK2 or `gamma_1d` heat balance) |
-| `slab_temp_est` | °C | Estimated slab temperature from the 2-node RC observer (when `rc_2node` is active) |
+| `slab_temp_est` | °C | Estimated slab temperature (climate attribute, when `rc_2node` is active) |
+| `free_gain_w` | W | Slow 4h EMA of unmodeled free gains from $P_{\text{residual}}$ (climate attribute, when `rc_2node` is active) |
 | `temp_predicted_for_now` | °C | Lagged prediction $T_{\text{projected}}(t - \theta_{\text{eff}})$ for direct superposition with actual temperature |
 | `temp_derivative_hourly` | °C/h | Smoothed Kalata hourly temperature slope |
 | `model_error` / `model_error_rms` | °C | Live prediction error and 24h passive-cooling RMS |
