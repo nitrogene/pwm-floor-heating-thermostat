@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.12.1] - 2026-12-20
+
+### Fixed
+- **Schedule Parsing & Service Target (`environment.py`, `climate.py`)**: Passed `target={"entity_id": schedule_entity}` to `schedule.get_schedule`, added support for `datetime.time` objects in addition to `HH:MM[:SS]` strings, and treated `to: 00:00:00` as end-of-day (`1440` min) so weekly schedules load reliably and populate `next_schedule_change` / `next_schedule_temp`.
+
+---
+
 ## [0.12.0] - 2026-12-20
 
 ### Added
