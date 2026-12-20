@@ -207,7 +207,9 @@ _WEEKDAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "satur
 
 
 def _parse_hhmm_minutes(raw: Any) -> int | None:
-    """Parse 'HH:MM' or 'HH:MM:SS' into minutes from midnight (0..1440)."""
+    """Parse 'HH:MM', 'HH:MM:SS', or datetime.time into minutes from midnight (0..1440)."""
+    if hasattr(raw, "hour") and hasattr(raw, "minute"):
+        return int(raw.hour) * 60 + int(raw.minute)
     if not isinstance(raw, str):
         return None
     parts = raw.strip().split(":")
@@ -247,7 +249,11 @@ def parse_schedule_blocks(
                 continue
             start_min = _parse_hhmm_minutes(entry.get("from"))
             end_min = _parse_hhmm_minutes(entry.get("to"))
-            if start_min is None or end_min is None or end_min <= start_min:
+            if start_min is None or end_min is None:
+                continue
+            if end_min == 0 and start_min > 0:
+                end_min = 1440
+            if end_min <= start_min:
                 continue
             data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
             raw_preset = data.get("preset")

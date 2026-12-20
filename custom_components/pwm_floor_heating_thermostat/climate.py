@@ -1557,7 +1557,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             response = await self.hass.services.async_call(
                 "schedule",
                 "get_schedule",
-                {"entity_id": self._schedule_entity},
+                {},
+                target={"entity_id": self._schedule_entity},
                 blocking=True,
                 return_response=True,
             )

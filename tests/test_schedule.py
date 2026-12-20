@@ -82,6 +82,20 @@ def _make_thermostat(hass, extra_config=None):
     return t
 
 
+def test_parse_schedule_accepts_time_objects_and_midnight_end():
+    """Verify HA schedule.get_schedule datetime.time objects and 00:00:00 end-of-day are parsed."""
+    from datetime import time
+
+    payload = {
+        "sunday": [
+            {"from": time(0, 0), "to": time(7, 0)},
+            {"from": time(22, 0), "to": time(0, 0)},
+        ]
+    }
+    blocks = parse_schedule_blocks(payload)
+    assert blocks[6] == [(0, 420, None, None), (1320, 1440, None, None)]
+
+
 def test_parse_resolve_and_next_transition():
     """Verify binary blocks, optional preset/temperature data, and next transition lookup."""
     blocks = parse_schedule_blocks(_sample_schedule_payload())
