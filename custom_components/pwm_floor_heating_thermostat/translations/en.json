@@ -276,6 +276,7 @@
           "hard_overshoot_cutoff": "Hard ceiling",
           "sensor_stale": "Sensor stale",
           "window_open": "Window open",
+          "post_airing_recovery": "Post-airing recovery",
           "staggered_startup": "Staggered start",
           "peak_cycle_cap": "Peak cycle cap",
           "max_run_cap": "Max run pause",

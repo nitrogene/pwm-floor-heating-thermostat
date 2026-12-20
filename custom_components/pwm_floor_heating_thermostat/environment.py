@@ -154,35 +154,49 @@ def update_window_recovery_state(
     post_airing_recovery_tolerance: float,
     cur_temp: float | None,
     filtered_temp: float | None,
+    pre_airing_temp: float | None = None,
 ) -> dict[str, Any]:
     """Arm or clear post-airing recovery damping on window closure and early convergence."""
     reset_deriv = False
     new_recovery_until = window_recovery_until
     new_filtered = filtered_temp
+    new_pre_airing = pre_airing_temp
     update_obs_ts = False
+
+    if not was_window_open and window_open:
+        if new_pre_airing is None:
+            new_pre_airing = filtered_temp if filtered_temp is not None else cur_temp
 
     if was_window_open and not window_open:
         if post_airing_recovery_minutes > 0:
             new_recovery_until = now + timedelta(minutes=post_airing_recovery_minutes)
+            if new_pre_airing is None:
+                new_pre_airing = filtered_temp if filtered_temp is not None else cur_temp
+        else:
+            new_pre_airing = None
         reset_deriv = True
-
-    if new_recovery_until is not None:
+    elif new_recovery_until is not None:
         timeout_reached = now >= new_recovery_until
+        ref_temp = new_pre_airing if new_pre_airing is not None else filtered_temp
         recovered_early = (
             cur_temp is not None
-            and filtered_temp is not None
-            and cur_temp >= (filtered_temp - post_airing_recovery_tolerance)
+            and ref_temp is not None
+            and cur_temp >= (ref_temp - post_airing_recovery_tolerance)
         )
         if timeout_reached or recovered_early:
             new_recovery_until = None
+            new_pre_airing = None
             if cur_temp is not None:
                 new_filtered = cur_temp
             reset_deriv = True
             update_obs_ts = True
+    elif not window_open:
+        new_pre_airing = None
 
     return {
         "was_window_open": window_open,
         "window_recovery_until": new_recovery_until,
+        "pre_airing_temp": new_pre_airing,
         "reset_derivative": reset_deriv,
         "filtered_temp": new_filtered,
         "update_observer_ts": update_obs_ts,

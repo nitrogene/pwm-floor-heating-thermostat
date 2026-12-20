@@ -18,6 +18,7 @@ from .const import (
     DECISION_OFF_PEAK_PRECHARGE,
     DECISION_OVERSHOOT_CUTOFF,
     DECISION_PEAK_CYCLE_CAP,
+    DECISION_POST_AIRING_RECOVERY,
     DECISION_SENSOR_STALE,
     DECISION_STAGGERED_STARTUP,
     DECISION_THERMAL_RUNAWAY,
@@ -75,6 +76,8 @@ class StrategyContext:
     thermal_runaway_start_time: datetime | None
     slab_temp_est: float | None = None
     predict_trajectory_fn: Callable[[float, list[float] | float, float], list[float]] | None = None
+    window_recovery_until: datetime | None = None
+    pre_airing_temp: float | None = None
 
 
 @dataclass(slots=True)
@@ -229,7 +232,7 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                             )
 
             trajectory_drop = (
-                projected_error > rule_b_threshold
+                (not ctx.in_recovery and projected_error > rule_b_threshold)
                 or mpc_drop
                 or (not ctx.in_recovery and error > ctx.rule_b_min_threshold)
             )
@@ -238,10 +241,10 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 comfort_override = error >= ctx.comfort_safety_deficit
                 near_hc = ctx.hours_until_next_hc <= max(0.5, ctx.effective_dead_time * 0.5)
                 is_running = ctx.fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
+                has_meaningful_deficit = delta_t_equiv >= rule_b_threshold
                 peak_cycle_latched = (
                     is_running and ctx.cycle_start_decision_key == DECISION_ANTICIPATED_DROP
                 )
-                has_meaningful_deficit = delta_t_equiv >= rule_b_threshold
                 if comfort_override or peak_cycle_latched or (
                     has_meaningful_deficit and not near_hc and not mpc_overshoot_risk
                 ):
@@ -256,11 +259,23 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 else:
                     should_heat = False
                     decision_key = DECISION_ENERGY_BALANCE_SATISFIED
-                    decision_reason = (
-                        f"Peak-hour cycle skipped: energy balance met before next HC "
-                        f"(in-transit {round(ctx.e_transit_kwh, 2)} kWh, deficit {round(delta_t_equiv, 2)}°C < "
-                        f"{rule_b_threshold}°C, {round(ctx.hours_until_next_hc, 1)}h to HC)"
-                    )
+                    if not has_meaningful_deficit:
+                        decision_reason = (
+                            f"Peak-hour cycle skipped: energy balance met before next HC "
+                            f"(in-transit {round(ctx.e_transit_kwh, 2)} kWh, deficit {round(delta_t_equiv, 2)}°C < "
+                            f"{rule_b_threshold}°C, {round(ctx.hours_until_next_hc, 1)}h to HC)"
+                        )
+                    elif near_hc:
+                        decision_reason = (
+                            f"Peak-hour cycle skipped: near off-peak window "
+                            f"({round(ctx.hours_until_next_hc, 1)}h to HC, deficit {round(delta_t_equiv, 2)}°C)"
+                        )
+                    else:
+                        decision_reason = (
+                            f"Peak-hour cycle skipped: MPC overshoot risk for min cycle "
+                            f"(projected peak >= target {ctx.target_temp}°C + {ctx.hard_overshoot_margin}°C, "
+                            f"deficit {round(delta_t_equiv, 2)}°C)"
+                        )
 
         # Rule C: Surface and ambient overshoot protection
         if error < -0.6 or (projected_error < -0.8 and ctx.cur_temp >= ctx.target_temp):
@@ -271,11 +286,29 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 f"projected {round(proj_val, 2)}°C (target: {ctx.target_temp}°C)"
             )
         elif not should_heat and not decision_set_this_tick:
-            decision_key = DECISION_IDLE
-            decision_reason = (
-                f"Idle (stable trajectory: curr {ctx.cur_temp}°C, "
-                f"projected {round(proj_val, 2)}°C in {round(ctx.effective_dead_time, 2)}h)"
-            )
+            if ctx.in_recovery:
+                decision_key = DECISION_POST_AIRING_RECOVERY
+                if ctx.window_recovery_until is not None:
+                    rem_min = max(
+                        1,
+                        int((ctx.window_recovery_until - now_utc).total_seconds() + 59) // 60,
+                    )
+                    ref_str = (
+                        f", ref {round(ctx.pre_airing_temp, 1)}°C"
+                        if ctx.pre_airing_temp is not None
+                        else ""
+                    )
+                    decision_reason = (
+                        f"Post-airing recovery active ({rem_min} min remaining{ref_str})"
+                    )
+                else:
+                    decision_reason = "Post-airing recovery active (stabilizing room air)"
+            else:
+                decision_key = DECISION_IDLE
+                decision_reason = (
+                    f"Idle (stable trajectory: curr {ctx.cur_temp}°C, "
+                    f"projected {round(proj_val, 2)}°C in {round(ctx.effective_dead_time, 2)}h)"
+                )
 
         # Hard Ambient Overshoot Ceiling cutoff
         if ctx.hard_overshoot_margin > 0 and ctx.cur_temp >= (ctx.target_temp + ctx.hard_overshoot_margin):

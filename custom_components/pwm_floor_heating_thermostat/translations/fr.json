@@ -277,6 +277,7 @@
           "hard_overshoot_cutoff": "Plafond absolu",
           "sensor_stale": "Sonde figée",
           "window_open": "Fenêtre ouverte",
+          "post_airing_recovery": "Récupération post-aération",
           "staggered_startup": "Délai décalé",
           "peak_cycle_cap": "Fin cycle HP",
           "max_run_cap": "Pause diffusion",

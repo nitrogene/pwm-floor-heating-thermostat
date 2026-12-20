@@ -557,6 +557,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._model_error_rms: float | None = None
         self._was_window_open: bool = False
         self._window_recovery_until: datetime | None = None
+        self._pre_airing_temp: float | None = None
 
         # Telemetry & simulation
         self._simulated_heater_state = False
@@ -1595,9 +1596,11 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             post_airing_recovery_tolerance=self._post_airing_recovery_tolerance,
             cur_temp=self._cur_temp,
             filtered_temp=self._filtered_temp,
+            pre_airing_temp=self._pre_airing_temp,
         )
         self._was_window_open = res["was_window_open"]
         self._window_recovery_until = res["window_recovery_until"]
+        self._pre_airing_temp = res["pre_airing_temp"]
         self._filtered_temp = res["filtered_temp"]
         if res["reset_derivative"]:
             self._temp_derivative = 0.0
@@ -1910,6 +1913,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 sensor_stale_timeout_minutes=self._sensor_stale_timeout_minutes,
                 window_open=self._window_open,
                 in_recovery=bool(self._window_recovery_until and now_utc < self._window_recovery_until),
+                window_recovery_until=self._window_recovery_until,
+                pre_airing_temp=self._pre_airing_temp,
                 stagger_remaining_sec=(
                     self._get_inter_zone_cooldown_remaining(now_utc) if self._fsm_state == FSM_IDLE else 0
                 ),
