@@ -462,6 +462,25 @@ def test_climate_always_uses_active_model_and_migrates_legacy_gamma_store() -> N
     assert t._active_model._slab_energy_in_transit_kwh > 2.0
 
 
+def test_rc2_restore_call_preserves_derivative_smooth() -> None:
+    """Calling update(room_temp=None, outdoor_temp=None) on restore must not zero _derivative_smooth."""
+    model = Rc2NodeModel(lookahead_hours=2.0, power_watts=3250.0, heat_loss_wk=50.0)
+    t0 = datetime(2026, 12, 20, 14, 54, 0, tzinfo=UTC)
+    model.update(ModelObservation(now_utc=t0, room_temp=19.5, outdoor_temp=5.6, heater_active=False))
+    model._derivative_smooth = 0.12
+
+    snap = model.update(
+        ModelObservation(
+            now_utc=t0 + timedelta(seconds=30),
+            room_temp=None,
+            outdoor_temp=None,
+            heater_active=False,
+        )
+    )
+    assert model._derivative_smooth == 0.12
+    assert snap.derivative_hourly == 0.12
+
+
 def test_rc2_ignores_mode_b_online_calibration() -> None:
     """Rc2NodeModel must not allow Mode B sync_calibration to distort heat_loss_wk (M-14)."""
     model = Rc2NodeModel(heat_loss_wk=140.0)

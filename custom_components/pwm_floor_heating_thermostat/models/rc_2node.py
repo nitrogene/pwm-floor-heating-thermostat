@@ -138,7 +138,12 @@ class Rc2NodeModel(ThermalModelBase):
         u = 1.0 if obs.heater_active else 0.0
 
         if t_obs is None:
-            if self._t_slab is None or self._t_room_est is None or self._last_update is None:
+            if (
+                self._t_slab is None
+                or self._t_room_est is None
+                or self._last_update is None
+                or obs.outdoor_temp is None
+            ):
                 return self._build_snapshot(obs)
             self._last_window_ts = now
             dt_sec = (now - self._last_update).total_seconds()
