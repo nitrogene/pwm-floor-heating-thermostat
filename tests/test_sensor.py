@@ -22,9 +22,6 @@ def mock_thermostat():
     t._temp_derivative = 0.352
     t._model_error = 0.08
     t._model_error_rms = 0.12
-    t._forecast_energy_need_24h_kwh = 4.25
-    t._slab_energy_in_transit_kwh = 1.15
-    t._planned_heating_hours = 0.81
     t._heat_loss_measured_wk = 13.8
     t._fsm_state = FSM_IDLE
     t._decision_key = DECISION_IDLE
@@ -54,9 +51,9 @@ def test_sensor_setup_entry(mock_thermostat, mock_entry):
 
         await async_setup_entry(hass, mock_entry, mock_add_entities)
 
-        # 15 diagnostic sensors expected
+        # 12 diagnostic sensors expected
         assert len(added_entities) == len(SENSOR_TYPES)
-        assert len(added_entities) == 15
+        assert len(added_entities) == 12
 
         # Validate instantiated sensor properties
         sensor_map = {s.entity_description.key: s for s in added_entities}
@@ -79,19 +76,7 @@ def test_sensor_setup_entry(mock_thermostat, mock_entry):
         s_rms = sensor_map["model_error_rms"]
         assert s_rms.native_value == 0.12
 
-        # 5. 24h forecast energy need
-        s_need = sensor_map["forecast_energy_need_24h_kwh"]
-        assert s_need.native_value == 4.25
-
-        # 6. Slab energy in transit
-        s_transit = sensor_map["slab_energy_in_transit_kwh"]
-        assert s_transit.native_value == 1.15
-
-        # 7. Planned heating hours
-        s_hours = sensor_map["planned_heating_hours"]
-        assert s_hours.native_value == 0.81
-
-        # 6. Measured heat loss
+        # 5. Measured heat loss
         s_hl = sensor_map["heat_loss_measured_wk"]
         assert s_hl.native_value == 13.8
 

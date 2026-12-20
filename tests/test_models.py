@@ -33,8 +33,6 @@ def test_rc2_predict_trajectory_off_vs_on_without_mutating_state() -> None:
         room_temp=18.8,
         outdoor_temp=0.0,
         heater_active=False,
-        window_open=False,
-        in_post_airing_recovery=False,
     )
     snap0 = model.update(obs)
     assert snap0.slab_temp_est is not None
@@ -63,8 +61,6 @@ def test_rc2_observer_tracks_heating_and_persists_state() -> None:
             room_temp=18.5 + 0.015 * step,
             outdoor_temp=0.0,
             heater_active=True,
-            window_open=False,
-            in_post_airing_recovery=False,
         )
         snap = model.update(obs)
         assert snap.slab_temp_est is not None
@@ -91,38 +87,33 @@ def test_rc2_window_open_skips_rms_pollution() -> None:
                 room_temp=19.0,
                 outdoor_temp=2.0,
                 heater_active=False,
-                window_open=False,
-                in_post_airing_recovery=False,
             )
         )
 
-    # Window opens and drops room temperature sharply
+    # Window opens: sensor conditioning masks room_temp to None so observer runs open-loop
     for step in range(25, 31):
         ts = t0 + timedelta(minutes=5 * step)
         snap = model.update(
             ModelObservation(
                 now_utc=ts,
-                room_temp=17.2,
+                room_temp=None,
                 outdoor_temp=2.0,
                 heater_active=False,
-                window_open=True,
-                in_post_airing_recovery=False,
             )
         )
 
-    # Shortly after window closes, RMS should remain clean (None or unaffected by -1.8°C drop)
+    # Shortly after window closes, RMS should remain clean (unaffected by airing drop)
     snap_after = model.update(
         ModelObservation(
             now_utc=t0 + timedelta(minutes=5 * 32),
-            room_temp=17.5,
+            room_temp=18.8,
             outdoor_temp=2.0,
             heater_active=False,
-            window_open=False,
-            in_post_airing_recovery=False,
         )
     )
     assert snap_after.model_error_rms is None or snap_after.model_error_rms < 0.3
-    assert snap.filtered_temp == 17.2
+    assert snap.filtered_temp is not None
+    assert snap.filtered_temp > 18.0
 
 
 def test_rc2_from_physical_params_and_forecast_trajectory() -> None:
@@ -140,8 +131,6 @@ def test_rc2_from_physical_params_and_forecast_trajectory() -> None:
         room_temp=19.0,
         outdoor_temp=2.0,
         heater_active=False,
-        window_open=False,
-        in_post_airing_recovery=False,
         outdoor_forecast_hourly=forecast,
     )
     obs_mild = ModelObservation(
@@ -149,8 +138,6 @@ def test_rc2_from_physical_params_and_forecast_trajectory() -> None:
         room_temp=19.0,
         outdoor_temp=2.0,
         heater_active=False,
-        window_open=False,
-        in_post_airing_recovery=False,
         outdoor_forecast_hourly=[(t0 + timedelta(hours=h), 10.0) for h in range(1, 5)],
     )
     traj_cold = model.predict_trajectory(obs_cold, horizon_hours=4.0, u_profile=0.0)
@@ -176,13 +163,9 @@ def test_gamma1d_model_parity_and_trajectory() -> None:
                 room_temp=18.5,
                 outdoor_temp=0.0,
                 heater_active=True,
-                window_open=False,
-                in_post_airing_recovery=False,
             )
         )
 
-    assert snap.slab_energy_in_transit_kwh is not None
-    assert snap.slab_energy_in_transit_kwh > 4.0
     assert snap.projected_temp is not None
 
     obs_now = ModelObservation(
@@ -190,8 +173,6 @@ def test_gamma1d_model_parity_and_trajectory() -> None:
         room_temp=18.5,
         outdoor_temp=0.0,
         heater_active=False,
-        window_open=False,
-        in_post_airing_recovery=False,
     )
     traj_off = model.predict_trajectory(obs_now, horizon_hours=2.25, u_profile=0.0)
     traj_on = model.predict_trajectory(obs_now, horizon_hours=2.25, u_profile=1.0)
@@ -403,8 +384,6 @@ def test_rc2_predict_trajectory_uses_smoothed_room_est() -> None:
             room_temp=19.0,
             outdoor_temp=5.0,
             heater_active=False,
-            window_open=False,
-            in_post_airing_recovery=False,
         )
     )
     # Step quantized sensor by +0.1°C after 1 min; _t_room_est changes smoothly (< 0.1°C)
@@ -413,8 +392,6 @@ def test_rc2_predict_trajectory_uses_smoothed_room_est() -> None:
         room_temp=19.1,
         outdoor_temp=5.0,
         heater_active=False,
-        window_open=False,
-        in_post_airing_recovery=False,
     )
     snap = model.update(obs_step)
     assert snap.filtered_temp is not None
@@ -482,58 +459,7 @@ def test_climate_always_uses_active_model_and_migrates_legacy_gamma_store() -> N
 
     assert t._filtered_temp == 19.3
     assert t._model_error_rms == 0.25
-    assert t._slab_energy_in_transit_kwh > 2.0
-
-
-def test_rc2_consistent_c_slab_between_snapshot_and_energy_need() -> None:
-    """_build_snapshot and estimate_energy_need_kwh must share _c_slab_kwh_k = P_kw / p_chauffe."""
-    # Bureau-like parameters where C_room*(b/a) != P_kw/p_chauffe
-    model = Rc2NodeModel(
-        p_chauffe=0.51185,
-        a=0.01238,
-        b=0.09225,
-        k_ext=0.01363,
-        power_watts=3250.0,
-        heat_loss_wk=19.0,
-        lookahead_hours=1.75,
-    )
-    t0 = datetime(2026, 12, 17, 20, 0, tzinfo=UTC)
-    obs = ModelObservation(
-        now_utc=t0,
-        room_temp=19.0,
-        outdoor_temp=5.0,
-        heater_active=False,
-        window_open=False,
-        in_post_airing_recovery=False,
-    )
-    model.update(obs)
-    # Force slab +2.0°C above equilibrium at 19.0°C
-    t_slab_eq = 19.0 + (0.01363 / 0.09225) * (19.0 - 5.0)
-    model._t_slab = t_slab_eq + 2.0
-
-    snap = model._build_snapshot(obs)
-    expected_c_slab = (3250.0 / 1000.0) / 0.51185
-    assert snap.slab_energy_in_transit_kwh == round(expected_c_slab * 2.0, 2)
-
-    # Energy need over 1h at constant 5°C: gross = 0.019*(19-5)*1 = 0.266 kWh < stored_excess (~12.7 kWh) -> 0.0
-    # At +20h with 19-5=14°C delta: gross = 0.266 * 20 = 5.32; stored = expected_c_slab * 2.0 (~12.70)
-    # With 60h: gross = 0.266 * 60 = 15.96 kWh; net must equal 15.96 - expected_c_slab * 2.0
-    need = model.estimate_energy_need_kwh(obs, target_temp=19.0, horizon_hours=60.0)
-    expected_gross = (19.0 * 14.0 / 1000.0) * 60.0
-    assert abs(need - round(expected_gross - expected_c_slab * 2.0, 3)) < 1e-3
-
-    # Fallback with outdoor_temp=None and outdoor_forecast_hourly must match outdoor_temp=5.0
-    obs_no_ext = ModelObservation(
-        now_utc=t0,
-        room_temp=19.0,
-        outdoor_temp=None,
-        heater_active=False,
-        window_open=False,
-        in_post_airing_recovery=False,
-        outdoor_forecast_hourly=[(t0, 5.0)],
-    )
-    snap_fc = model._build_snapshot(obs_no_ext)
-    assert snap_fc.slab_energy_in_transit_kwh == snap.slab_energy_in_transit_kwh
+    assert t._active_model._slab_energy_in_transit_kwh > 2.0
 
 
 def test_rc2_ignores_mode_b_online_calibration() -> None:
@@ -565,8 +491,6 @@ def test_rc2_free_gain_observer_tracks_and_decays_in_trajectory() -> None:
                 room_temp=19.0 + 0.08 * step,
                 outdoor_temp=5.0,
                 heater_active=False,
-                window_open=False,
-                in_post_airing_recovery=False,
             )
         )
     assert snap.free_gain_w is not None
@@ -600,18 +524,12 @@ def test_strategy_mpc_trajectory_peak_and_off_peak() -> None:
         derivative_smooth=-0.05,
         model_error_rms=0.10,
         effective_dead_time=2.0,
-        effective_capacity_kwh_k=12.0,
         outdoor_ref=4.0,
         off_peak_active=False,
         t_hc_end=None,
         hours_until_next_hc=8.0,
-        forecast_energy_need_24h_kwh=30.0,
-        net_energy_needed_kwh=4.0,  # meaningful deficit before HC (0.33°C >= 0.25°C)
-        planned_heating_hours=0.8,
-        e_transit_kwh=0.0,
         fsm_state=FSM_IDLE,
         cycle_start_time=None,
-        cycle_start_decision_key=None,
         last_stop_time=None,
         last_stop_decision_key=None,
         min_cycle_duration=timedelta(minutes=30),
@@ -662,8 +580,6 @@ def test_strategy_mpc_trajectory_peak_and_off_peak() -> None:
     hc_kwargs.update(
         off_peak_active=True,
         t_hc_end=now + timedelta(hours=4),
-        net_energy_needed_kwh=5.0,
-        planned_heating_hours=1.0,
     )
     dec_hc = evaluate_heating_strategy(
         StrategyContext(

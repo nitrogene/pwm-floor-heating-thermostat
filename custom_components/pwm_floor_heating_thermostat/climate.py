@@ -69,7 +69,6 @@ from .const import (
     ATTR_EARLIEST_TRANSITION_TIME,
     ATTR_EFFECTIVE_DEAD_TIME_HOURS,
     ATTR_EFFECTIVE_HEAT_LOSS_WK,
-    ATTR_FORECAST_ENERGY_NEED_24H_KWH,
     ATTR_FORECAST_OUTDOOR_TEMP_24H,
     ATTR_HEAT_LOSS_CONFIDENCE_SAMPLES,
     ATTR_HEAT_LOSS_POWER_W,
@@ -79,11 +78,9 @@ from .const import (
     ATTR_NEXT_TRANSITION_TIME,
     ATTR_NEXT_TRANSITION_TYPE,
     ATTR_OFF_PEAK_COMFORT_MARGIN,
-    ATTR_PLANNED_HEATING_HOURS,
     ATTR_RESIDUAL_POWER_W,
     ATTR_RULE_B_THRESHOLD,
     ATTR_SENSOR_STALE,
-    ATTR_SLAB_ENERGY_IN_TRANSIT_KWH,
     ATTR_SLAB_POWER_W,
     ATTR_WEATHER_OUTAGE_FALLBACK_ACTIVE,
     AUTO_CALIBRATE_MAX_DEVIATION,
@@ -417,9 +414,6 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._outdoor_history_24h: list[tuple[datetime, float]] = []
         self._demand_curve_tier: str = DEMAND_CURVE_TIER_WEATHER_API
         self._last_energy_tick_ts: datetime | None = None
-        self._slab_energy_in_transit_kwh: float = 0.0
-        self._forecast_energy_need_24h_kwh: float = 0.0
-        self._planned_heating_hours: float = 0.0
         self._scheduled_off_peak_start_time: datetime | None = None
 
         # Thermodynamic model parameters
@@ -661,13 +655,12 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 heater_on = obs_st.state in ("on", "heating")
         in_rec = self._window_recovery_until is not None and now < self._window_recovery_until
         out_temp = self._outdoor_temp if not self._outdoor_sensor_stale else None
+        effective_room_temp = None if (self._window_open or in_rec) else self._cur_temp
         return ModelObservation(
             now_utc=now,
-            room_temp=self._cur_temp,
+            room_temp=effective_room_temp,
             outdoor_temp=out_temp,
             heater_active=heater_on,
-            window_open=self._window_open,
-            in_post_airing_recovery=in_rec,
             outdoor_forecast_hourly=self._weather_forecast_curve or None,
         )
 
@@ -784,10 +777,6 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 room_temp=None,
                 outdoor_temp=None,
                 heater_active=False,
-                window_open=self._window_open,
-                in_post_airing_recovery=bool(
-                    self._window_recovery_until is not None and now < self._window_recovery_until
-                ),
             )
         )
         self._apply_model_snapshot(restored_snap)
@@ -1175,9 +1164,6 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             ATTR_SLAB_POWER_W: self._slab_power_w,
             ATTR_HEAT_LOSS_POWER_W: self._heat_loss_power_w,
             ATTR_RESIDUAL_POWER_W: self._residual_power_w,
-            ATTR_FORECAST_ENERGY_NEED_24H_KWH: round(self._forecast_energy_need_24h_kwh, 2),
-            ATTR_SLAB_ENERGY_IN_TRANSIT_KWH: round(self._slab_energy_in_transit_kwh, 2),
-            ATTR_PLANNED_HEATING_HOURS: round(self._planned_heating_hours, 2),
             ATTR_DEMAND_CURVE_TIER: self._demand_curve_tier,
             "active_model": self._active_model_id,
             "shadow_models": list(self._shadow_models.keys()),
@@ -1641,8 +1627,6 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._slab_power_w = snap.slab_power_w
         self._heat_loss_power_w = snap.heat_loss_power_w
         self._residual_power_w = snap.residual_power_w
-        if snap.slab_energy_in_transit_kwh is not None:
-            self._slab_energy_in_transit_kwh = snap.slab_energy_in_transit_kwh
         if snap.effective_capacity_kwh_k is not None:
             self._active_model_capacity_kwh_k = snap.effective_capacity_kwh_k
         if snap.effective_heat_loss_wk is not None:
@@ -1816,21 +1800,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._record_outdoor_history(now_utc)
         self._record_slab_energy_pulse(now_utc)
 
-        # 7. Build 24h hourly thermal demand curve (3-tier fallback cascade)
-        hourly_curve_kw, self._demand_curve_tier = await self._async_build_hourly_demand_curve(now_utc)
-        raw_24h_kwh = self._integrate_demand_curve_kwh(hourly_curve_kw, 24.0)
-
-        self._forecast_energy_need_24h_kwh = max(0.0, round(raw_24h_kwh, 2))
-        power_kw = max(0.1, self._power_watts / 1000.0)
-        c_eff = (
-            self._active_model_capacity_kwh_k
-            if self._active_model_capacity_kwh_k is not None
-            else self._effective_thermal_capacity_kwh_k()
-        )
-        e_transit = self._slab_energy_in_transit_kwh
-        room_excess_kwh = (
-            c_eff * (self._cur_temp - self._target_temp) if self._cur_temp is not None else 0.0
-        )
+        # 7. Refresh 24h weather forecast curve for trajectory simulation
+        _hourly_curve_kw, self._demand_curve_tier = await self._async_build_hourly_demand_curve(now_utc)
 
         # Resolve Off-Peak window boundaries for unified horizon scheduling
         t_hc_end = self._resolve_off_peak_end(now_utc) if off_peak_active else None
@@ -1840,30 +1811,9 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             if t_next_hc is not None
             else 24.0
         )
-
-        if off_peak_active:
-            horizon_hours = 24.0
-        else:
-            horizon_hours = min(24.0, max(1.0, hours_until_next_hc))
-
-        horizon_energy_kwh = max(
-            0.0,
-            self._integrate_demand_curve_kwh(hourly_curve_kw, horizon_hours),
-        )
-        hourly_ext = getattr(self, "_last_hourly_outdoor_temps", None)
-        if hourly_ext is not None:
-            net_energy_needed_kwh = self._active_model.estimate_energy_need_kwh(
-                self._build_model_observation(now_utc),
-                self._target_temp,
-                horizon_hours,
-                hourly_outdoor_temps=hourly_ext,
-            )
-        else:
-            net_energy_needed_kwh = max(0.0, horizon_energy_kwh - room_excess_kwh - e_transit)
-        self._planned_heating_hours = round(net_energy_needed_kwh / power_kw, 2)
         self._scheduled_off_peak_start_time = None
 
-        # 9. Unified HC/HP Predictive Energy-Balance Decision Engine
+        # 9. Unified HC/HP 100% Trajectory-Driven Decision Engine
         should_heat = False
         outdoor_ref = (
             self._forecast_outdoor_temp_24h
@@ -1885,18 +1835,12 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 derivative_smooth=self._derivative_smooth or 0.0,
                 model_error_rms=self._model_error_rms,
                 effective_dead_time=self._effective_dead_time,
-                effective_capacity_kwh_k=c_eff,
                 outdoor_ref=outdoor_ref,
                 off_peak_active=off_peak_active,
                 t_hc_end=t_hc_end,
                 hours_until_next_hc=hours_until_next_hc,
-                forecast_energy_need_24h_kwh=self._forecast_energy_need_24h_kwh,
-                net_energy_needed_kwh=net_energy_needed_kwh,
-                planned_heating_hours=self._planned_heating_hours,
-                e_transit_kwh=e_transit,
                 fsm_state=self._fsm_state,
                 cycle_start_time=self._cycle_start_time,
-                cycle_start_decision_key=self._cycle_start_decision_key,
                 last_stop_time=self._last_stop_time,
                 last_stop_decision_key=self._last_stop_decision_key,
                 min_cycle_duration=self._min_cycle_duration,
@@ -2163,21 +2107,30 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                         f"Danfoss minimum runtime lock ({int(self._min_cycle_duration.total_seconds() // 60)} min)"
                     )
             else:
-                # Off-peak hours: remaining planned heating hours or continuous run cap
-                remaining_hours = max(0.0, self._planned_heating_hours)
-                t_plan = now + timedelta(hours=remaining_hours)
+                # Off-peak hours: end of off-peak window or continuous run cap
+                t_hc_end = self._resolve_off_peak_end(now)
                 t_max_run = (
                     cycle_start + timedelta(minutes=self._max_continuous_run_minutes)
                     if self._max_continuous_run_minutes > 0
                     else None
                 )
 
-                if t_max_run and t_max_run < t_plan:
-                    t_target = t_max_run
-                    reason = f"Max continuous run cap ({self._max_continuous_run_minutes} min thermal diffusion pause)"
+                candidates = []
+                if t_max_run is not None:
+                    candidates.append(
+                        (
+                            t_max_run,
+                            f"Max continuous run cap ({self._max_continuous_run_minutes} min thermal diffusion pause)",
+                        )
+                    )
+                if t_hc_end is not None:
+                    candidates.append((t_hc_end, "End of off-peak window"))
+
+                if candidates:
+                    t_target, reason = min(candidates, key=lambda item: item[0])
                 else:
-                    t_target = t_plan
-                    reason = "Predictive energy balance completion"
+                    t_target = t_min
+                    reason = "Off-peak trajectory comfort ceiling"
 
                 if t_target < t_min:
                     self._next_transition_time = t_min

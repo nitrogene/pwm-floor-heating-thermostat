@@ -1,8 +1,7 @@
-"""Predictive Comfort & Tariff Decision Strategy (the Thermostat Brain)."""
+"""Predictive Trajectory-Driven Comfort & Tariff Decision Strategy (the Thermostat Brain)."""
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -34,7 +33,7 @@ from .const import (
 
 @dataclass(frozen=True, slots=True)
 class StrategyContext:
-    """All physical, tariff, and safety inputs required by the decision brain."""
+    """All physical, tariff, and safety inputs required by the trajectory-driven brain."""
 
     now_utc: datetime
     cur_temp: float | None
@@ -43,18 +42,12 @@ class StrategyContext:
     derivative_smooth: float
     model_error_rms: float | None
     effective_dead_time: float
-    effective_capacity_kwh_k: float
     outdoor_ref: float | None
     off_peak_active: bool
     t_hc_end: datetime | None
     hours_until_next_hc: float
-    forecast_energy_need_24h_kwh: float
-    net_energy_needed_kwh: float
-    planned_heating_hours: float
-    e_transit_kwh: float
     fsm_state: str
     cycle_start_time: datetime | None
-    cycle_start_decision_key: str | None
     last_stop_time: datetime | None
     last_stop_decision_key: str | None
     min_cycle_duration: timedelta
@@ -92,8 +85,66 @@ class StrategyDecision:
     thermal_runaway_start_time: datetime | None
 
 
+def _plan_off_peak_start(
+    now_utc: datetime,
+    t_hc_end: datetime,
+    target_temp: float,
+    hc_ceiling: float,
+    rule_b_threshold: float,
+    effective_dead_time: float,
+    min_cycle_duration: timedelta,
+    predict_trajectory_fn: Callable[[float, list[float] | float, float], list[float]],
+) -> tuple[bool, datetime | None, float]:
+    """Find the latest off-peak start time that reaches hc_ceiling without dipping too low.
+
+    Returns (free_coast_ok, target_start_utc, needed_run_hours).
+    """
+    remaining_h = (t_hc_end - now_utc).total_seconds() / 3600.0
+    sim_h = max(0.25, min(12.0, remaining_h))
+    dt_min = 15.0
+    dt_h = dt_min / 60.0
+    n_steps = max(1, int(round(sim_h / dt_h)))
+
+    # Check free coast over at least 1.5 * dead_time so heat already in transit in the slab is seen
+    free_horizon_h = max(sim_h, min(12.0, effective_dead_time * 1.5))
+    traj_free_ext = predict_trajectory_fn(free_horizon_h, 0.0, dt_min)
+    traj_free = traj_free_ext[:n_steps] if traj_free_ext else []
+    if (
+        traj_free_ext
+        and min(traj_free_ext) >= (target_temp - rule_b_threshold)
+        and max(traj_free_ext) >= hc_ceiling
+    ):
+        return True, None, 0.0
+
+    min_steps = max(1, int(round(min_cycle_duration.total_seconds() / (dt_min * 60.0))))
+    if n_steps <= min_steps:
+        return False, now_utc, sim_h
+
+    # If free coast dips far below comfort before the end of HC, start now
+    if traj_free and min(traj_free) < (target_temp - max(rule_b_threshold, 0.8)):
+        return False, now_utc, sim_h
+
+    # Find smallest trailing run length k (in 15-min steps) reaching hc_ceiling at HC end
+    lo = min_steps
+    hi = n_steps
+    best_k = n_steps
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        u_prof = [0.0] * (n_steps - mid) + [1.0] * mid
+        traj = predict_trajectory_fn(sim_h, u_prof, dt_min)
+        if traj and traj[-1] >= hc_ceiling and min(traj) >= (target_temp - rule_b_threshold):
+            best_k = mid
+            hi = mid - 1
+        else:
+            lo = mid + 1
+
+    needed_h = best_k * dt_h
+    target_start = max(now_utc, t_hc_end - timedelta(hours=needed_h))
+    return False, target_start, needed_h
+
+
 def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
-    """Evaluate unified HC/HP predictive comfort strategy and safety cutoffs."""
+    """Evaluate 100% trajectory-driven HC/HP comfort strategy and safety cutoffs."""
     now_utc = ctx.now_utc
     should_heat = False
     decision_key = DECISION_IDLE
@@ -112,6 +163,7 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
         error = ctx.target_temp - ctx.cur_temp
         proj_val = ctx.projected_temp if ctx.projected_temp is not None else ctx.cur_temp
         projected_error = ctx.target_temp - proj_val
+        is_running = ctx.fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
 
         # Rule 0: Emergency comfort deficit bypass (suspended during post-airing passive rebound)
         if error >= EMERGENCY_COMFORT_DEFICIT_OVERRIDE and not ctx.in_recovery:
@@ -144,83 +196,81 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 decision_reason = (
                     f"Idle (mild outdoor forecast {ctx.outdoor_ref}°C > {ctx.outdoor_precharge_max_temp}°C)"
                 )
-            elif ctx.net_energy_needed_kwh <= 0.0 and error <= ctx.rule_b_min_threshold:
-                should_heat = False
-                decision_key = DECISION_ENERGY_BALANCE_SATISFIED
-                decision_reason = (
-                    f"Off-peak energy balance met (24h need {ctx.forecast_energy_need_24h_kwh} kWh, "
-                    f"in-transit {round(ctx.e_transit_kwh, 2)} kWh, curr {ctx.cur_temp}°C)"
-                )
             elif (
                 ctx.predict_trajectory_fn is not None
                 and ctx.t_hc_end is not None
-                and ctx.fsm_state not in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
-                and error <= ctx.rule_b_min_threshold
-                and 0.25 <= (ctx.t_hc_end - now_utc).total_seconds() / 3600.0 <= 10.0
-                and (
-                    lambda traj: bool(traj)
-                    and min(traj) >= ctx.target_temp
-                    and traj[-1] >= hc_ceiling
-                )(
-                    ctx.predict_trajectory_fn(
-                        (ctx.t_hc_end - now_utc).total_seconds() / 3600.0, 0.0, 15.0
-                    )
-                )
+                and 0.25 <= (ctx.t_hc_end - now_utc).total_seconds() / 3600.0 <= 12.0
             ):
-                should_heat = False
-                decision_key = DECISION_ENERGY_BALANCE_SATISFIED
-                decision_reason = (
-                    f"Off-peak MPC trajectory satisfied (free coast reaches >= {round(hc_ceiling, 2)}°C "
-                    f"by HC end, curr {ctx.cur_temp}°C)"
+                free_ok, target_start, needed_h = _plan_off_peak_start(
+                    now_utc=now_utc,
+                    t_hc_end=ctx.t_hc_end,
+                    target_temp=ctx.target_temp,
+                    hc_ceiling=hc_ceiling,
+                    rule_b_threshold=rule_b_threshold,
+                    effective_dead_time=ctx.effective_dead_time,
+                    min_cycle_duration=ctx.min_cycle_duration,
+                    predict_trajectory_fn=ctx.predict_trajectory_fn,
                 )
+                if free_ok and error <= ctx.rule_b_min_threshold:
+                    should_heat = False
+                    decision_key = DECISION_ENERGY_BALANCE_SATISFIED
+                    decision_reason = (
+                        f"Off-peak trajectory satisfied (free coast reaches >= {round(hc_ceiling, 2)}°C "
+                        f"by HC end, curr {ctx.cur_temp}°C)"
+                    )
+                else:
+                    scheduled_off_peak_start = target_start if target_start is not None else now_utc
+                    if (
+                        target_start is None
+                        or now_utc >= target_start
+                        or is_running
+                        or error > ctx.rule_b_min_threshold
+                    ):
+                        should_heat = True
+                        decision_key = DECISION_OFF_PEAK_PRECHARGE
+                        decision_reason = (
+                            f"Off-peak trajectory charge ({round(needed_h, 2)}h needed, "
+                            f"curr {ctx.cur_temp}°C, ceiling {round(hc_ceiling, 2)}°C)"
+                        )
+                    else:
+                        should_heat = False
+                        decision_key = DECISION_OFF_PEAK_DEFERRED
+                        decision_reason = (
+                            f"Off-peak charge deferred to end of window ({round(needed_h, 2)}h needed, "
+                            f"target start {target_start.astimezone().strftime('%H:%M')})"
+                        )
             else:
-                min_run_h = ctx.min_cycle_duration.total_seconds() / 3600.0
-                needed_run_h = max(min_run_h, ctx.planned_heating_hours)
-                if ctx.max_continuous_run_minutes > 0:
-                    max_seg_h = ctx.max_continuous_run_minutes / 60.0
-                    if needed_run_h > max_seg_h:
-                        pauses = math.ceil(needed_run_h / max_seg_h) - 1
-                        needed_run_h += pauses * (ctx.min_off_duration.total_seconds() / 3600.0)
-                target_start = (
-                    ctx.t_hc_end - timedelta(hours=needed_run_h)
-                    if ctx.t_hc_end is not None
-                    else now_utc
-                )
-                scheduled_off_peak_start = max(now_utc, target_start)
-                is_running = ctx.fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
-                if now_utc >= target_start or is_running or error > ctx.rule_b_min_threshold:
+                # Fallback when no trajectory function or HC end timestamp is available
+                if error > 0.0 or projected_error > 0.0 or is_running:
                     should_heat = True
                     decision_key = DECISION_OFF_PEAK_PRECHARGE
                     decision_reason = (
-                        f"Off-peak predictive charge ({ctx.planned_heating_hours}h planned, "
-                        f"in-transit {round(ctx.e_transit_kwh, 2)} kWh, curr {ctx.cur_temp}°C, "
-                        f"ceiling {round(hc_ceiling, 2)}°C)"
+                        f"Off-peak comfort charge (curr {ctx.cur_temp}°C, "
+                        f"projected {round(proj_val, 2)}°C, ceiling {round(hc_ceiling, 2)}°C)"
                     )
                 else:
                     should_heat = False
-                    decision_key = DECISION_OFF_PEAK_DEFERRED
+                    decision_key = DECISION_ENERGY_BALANCE_SATISFIED
                     decision_reason = (
-                        f"Off-peak charge deferred to end of window ({ctx.planned_heating_hours}h needed, "
-                        f"target start {target_start.astimezone().strftime('%H:%M')})"
+                        f"Off-peak trajectory satisfied (curr {ctx.cur_temp}°C, "
+                        f"projected {round(proj_val, 2)}°C)"
                     )
         else:
-            c_eff = ctx.effective_capacity_kwh_k
-            delta_t_equiv = (ctx.net_energy_needed_kwh / c_eff) if c_eff > 0.0 else 0.0
             mpc_drop = False
             mpc_overshoot_risk = False
+            min_traj_free: float | None = None
             if (
                 ctx.predict_trajectory_fn is not None
                 and not ctx.in_recovery
                 and error >= 0.0
                 and ctx.hours_until_next_hc > 0.5
-                and delta_t_equiv >= rule_b_threshold
             ):
                 sim_h = min(ctx.hours_until_next_hc, max(ctx.effective_dead_time * 1.5, 3.0))
                 traj_free = ctx.predict_trajectory_fn(sim_h, 0.0, 15.0)
                 if traj_free:
-                    mpc_drop = (ctx.target_temp - min(traj_free)) > rule_b_threshold
-                    is_running_now = ctx.fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
-                    if not is_running_now and (projected_error > rule_b_threshold or mpc_drop):
+                    min_traj_free = min(traj_free)
+                    mpc_drop = (ctx.target_temp - min_traj_free) > rule_b_threshold
+                    if projected_error > rule_b_threshold or mpc_drop or is_running:
                         min_steps = max(1, int(round(ctx.min_cycle_duration.total_seconds() / 900.0)))
                         pulse_h = min(sim_h, max(ctx.effective_dead_time + 1.5, min_steps * 0.25))
                         n_tot = max(min_steps, int(round(pulse_h / 0.25)))
@@ -240,41 +290,47 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 decision_set_this_tick = True
                 comfort_override = error >= ctx.comfort_safety_deficit
                 near_hc = ctx.hours_until_next_hc <= max(0.5, ctx.effective_dead_time * 0.5)
-                is_running = ctx.fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
-                has_meaningful_deficit = delta_t_equiv >= rule_b_threshold
-                peak_cycle_latched = (
-                    is_running and ctx.cycle_start_decision_key == DECISION_ANTICIPATED_DROP
+                keep_running = is_running and (
+                    projected_error > 0.0
+                    or (min_traj_free is not None and min_traj_free < ctx.target_temp)
                 )
-                if comfort_override or peak_cycle_latched or (
-                    has_meaningful_deficit and not near_hc and not mpc_overshoot_risk
+                need_start = (
+                    (projected_error > rule_b_threshold)
+                    or mpc_drop
+                    or (ctx.predict_trajectory_fn is None and error > ctx.rule_b_min_threshold)
+                )
+                if comfort_override or (
+                    (keep_running or need_start) and not near_hc and not mpc_overshoot_risk
                 ):
                     should_heat = True
                     decision_key = DECISION_ANTICIPATED_DROP
+                    min_free_str = f", min free {round(min_traj_free, 2)}°C" if min_traj_free is not None else ""
                     decision_reason = (
-                        f"Peak-hour strict top-up: projected {round(proj_val, 2)}°C in "
+                        f"Peak-hour trajectory top-up: projected {round(proj_val, 2)}°C in "
                         f"{round(ctx.effective_dead_time, 2)}h (slope: {round(ctx.derivative_smooth, 3)}°C/h, "
-                        f"threshold: {rule_b_threshold}°C, deficit before HC: "
-                        f"{round(ctx.net_energy_needed_kwh, 2)} kWh / {round(delta_t_equiv, 2)}°C)"
+                        f"threshold: {rule_b_threshold}°C{min_free_str})"
                     )
                 else:
                     should_heat = False
                     decision_key = DECISION_ENERGY_BALANCE_SATISFIED
-                    if not has_meaningful_deficit:
-                        decision_reason = (
-                            f"Peak-hour cycle skipped: energy balance met before next HC "
-                            f"(in-transit {round(ctx.e_transit_kwh, 2)} kWh, deficit {round(delta_t_equiv, 2)}°C < "
-                            f"{rule_b_threshold}°C, {round(ctx.hours_until_next_hc, 1)}h to HC)"
-                        )
-                    elif near_hc:
+                    if near_hc:
                         decision_reason = (
                             f"Peak-hour cycle skipped: near off-peak window "
-                            f"({round(ctx.hours_until_next_hc, 1)}h to HC, deficit {round(delta_t_equiv, 2)}°C)"
+                            f"({round(ctx.hours_until_next_hc, 1)}h to HC)"
                         )
-                    else:
+                    elif mpc_overshoot_risk:
                         decision_reason = (
                             f"Peak-hour cycle skipped: MPC overshoot risk for min cycle "
-                            f"(projected peak >= target {ctx.target_temp}°C + {ctx.hard_overshoot_margin}°C, "
-                            f"deficit {round(delta_t_equiv, 2)}°C)"
+                            f"(projected peak >= target {ctx.target_temp}°C + {ctx.hard_overshoot_margin}°C)"
+                        )
+                    else:
+                        min_free_str = (
+                            f", min free {round(min_traj_free, 2)}°C" if min_traj_free is not None else ""
+                        )
+                        decision_reason = (
+                            f"Peak-hour cycle skipped: predicted trajectory stays comfortable "
+                            f"(projected {round(proj_val, 2)}°C{min_free_str}, "
+                            f"threshold: {rule_b_threshold}°C)"
                         )
 
         # Rule C: Surface and ambient overshoot protection

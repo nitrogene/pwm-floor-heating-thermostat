@@ -28,8 +28,6 @@ class ModelObservation:
     room_temp: float | None
     outdoor_temp: float | None
     heater_active: bool
-    window_open: bool
-    in_post_airing_recovery: bool
     outdoor_forecast_hourly: list[tuple[datetime, float]] | None = None
 
 
@@ -47,7 +45,6 @@ class ModelSnapshot:
     slab_power_w: float | None = None
     heat_loss_power_w: float | None = None
     residual_power_w: float | None = None
-    slab_energy_in_transit_kwh: float | None = None
     effective_heat_loss_wk: float | None = None
     effective_dead_time_hours: float | None = None
     effective_capacity_kwh_k: float | None = None
@@ -151,16 +148,6 @@ class ThermalModelBase(ABC):
         dt_minutes: float = 5.0,
     ) -> list[float]:
         """Simulate future room temperatures over horizon_hours without mutating state."""
-
-    @abstractmethod
-    def estimate_energy_need_kwh(
-        self,
-        obs: ModelObservation,
-        target_temp: float,
-        horizon_hours: float,
-        hourly_outdoor_temps: list[float] | None = None,
-    ) -> float:
-        """Estimate net heating energy (kWh) required over horizon_hours."""
 
     @abstractmethod
     def dump_state(self) -> dict[str, Any]:

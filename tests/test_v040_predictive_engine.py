@@ -137,8 +137,6 @@ def test_three_tier_demand_curve_fallback(base_config):
         assert thermostat._demand_curve_tier == DEMAND_CURVE_TIER_WEATHER_API
         assert thermostat._weather_outage_fallback_active is False
         assert thermostat._forecast_outdoor_temp_24h == 6.0
-        # 8.5 * (19.0 - 6.0) * 24 / 1000 = 2.652 kWh
-        assert thermostat._forecast_energy_need_24h_kwh == 2.65
 
         # Tier 2: Weather API unavailable & cache empty -> outdoor_sensor persistence
         thermostat._weather_forecast_curve = []
@@ -163,8 +161,6 @@ def test_three_tier_demand_curve_fallback(base_config):
         assert thermostat._demand_curve_tier == DEMAND_CURVE_TIER_OUTDOOR_PERSISTENCE
         assert thermostat._weather_outage_fallback_active is True
         assert thermostat._forecast_outdoor_temp_24h == 9.0
-        # 8.5 * (19.0 - 9.0) * 24 / 1000 = 2.04 kWh
-        assert thermostat._forecast_energy_need_24h_kwh == 2.04
 
         # Tier 3: Outdoor sensor also missing -> Kalata passive cooling derivative
         thermostat._outdoor_temp = None
@@ -176,8 +172,6 @@ def test_three_tier_demand_curve_fallback(base_config):
 
         assert thermostat._demand_curve_tier == DEMAND_CURVE_TIER_KALATA_DERIVATIVE
         assert thermostat._forecast_outdoor_temp_24h is None
-        # c_eff = max(0.5, 8.5*15/1000) = 0.5 kWh/K -> 0.5 * 0.15 * 24 = 1.8 kWh
-        assert thermostat._forecast_energy_need_24h_kwh == 1.8
 
     asyncio.run(_test())
 
@@ -219,7 +213,9 @@ def test_end_of_off_peak_scheduling_and_comfort_ceiling(base_config):
         assert thermostat._decision_key == DECISION_OVERSHOOT_CUTOFF
         assert thermostat._fsm_state == FSM_IDLE
 
-        # Case 2: Room is at 19.0°C at 22:00 UTC, only ~0.77h needed -> deferred to end of HC!
+        # Case 2: Room is at 19.0°C at 22:00 UTC with realistic floor-slab capacity (5 kWh/K) -> deferred to end of HC!
+        thermostat._active_model._thermal_capacity_kwh_k = 5.0
+        thermostat._active_model._filtered_temp = 19.0
         thermostat._cur_temp = 19.0
         thermostat._filtered_temp = 19.0
         thermostat._temp_projected = 19.0
@@ -278,8 +274,7 @@ def test_slab_in_transit_energy_prevents_back_to_back_overheating(base_config):
             await thermostat._async_control_heating(now=t0)
 
         # Energy in transit (~2.72 kWh) exceeds 24h need (~2.51 kWh) -> stops cleanly!
-        assert thermostat._slab_energy_in_transit_kwh > 2.5
-        assert thermostat._planned_heating_hours == 0.0
+        assert thermostat._active_model._slab_energy_in_transit_kwh > 2.5
         assert thermostat._decision_key == DECISION_ENERGY_BALANCE_SATISFIED
         assert thermostat._fsm_state != FSM_RUNNING_NORMAL
 
@@ -385,9 +380,9 @@ def test_zero_impact_restart_persistence_store_roundtrip(base_config):
         with patch("homeassistant.util.dt.utcnow", return_value=t_reboot):
             await t2._async_restore_persisted_store()
 
-            # 1. Slab in-transit energy restored with 10 min downtime accurately subtracted (40 min age, gamma delay 36 min)
+            # 1. Slab pulses restored with 10 min downtime accurately subtracted (40 min age, gamma delay 36 min)
             assert len(t2._active_model._slab_energy_pulses) == 1
-            assert 1.99 <= t2._slab_energy_in_transit_kwh <= 2.0
+            assert 1.99 <= t2._active_model._slab_energy_in_transit_kwh <= 2.0
 
             # 2. Outdoor history & weather forecast curve restored
             assert len(t2._outdoor_history_24h) == 3
@@ -472,7 +467,6 @@ def test_decision_key_resets_to_idle_when_room_stabilizes(base_config):
         t1 = t0 + timedelta(minutes=15)
         thermostat._active_model._slab_energy_pulses = []
         thermostat._active_model._slab_energy_in_transit_kwh = 0.0
-        thermostat._slab_energy_in_transit_kwh = 0.0
         thermostat._cur_temp = 19.2
         thermostat._active_model._filtered_temp = 19.2
         thermostat._filtered_temp = 19.2
@@ -490,7 +484,6 @@ def test_peak_cycle_latch_prevents_energy_balance_abort_and_runs_to_peak_cap(bas
 
     async def _test():
         from custom_components.pwm_floor_heating_thermostat.const import (
-            DECISION_PEAK_CYCLE_CAP,
             FSM_WAITING_MIN_OFF,
         )
 
@@ -525,31 +518,21 @@ def test_peak_cycle_latch_prevents_energy_balance_abort_and_runs_to_peak_cap(bas
         assert thermostat._fsm_state == FSM_RUNNING_MIN_LOCK
         assert thermostat._cycle_start_decision_key == DECISION_ANTICIPATED_DROP
 
-        # Tick 2 (t0 + 1 min): inject large E_transit so net_energy_needed_kwh == 0.0
-        # Latch must keep anticipated_drop active instead of flipping to energy_balance_satisfied
+        # Tick 2 (t0 + 1 min): inject large slab pulse so predicted free trajectory rises above target
+        # Danfoss 30-min lock keeps compressor running, then it stops cleanly once past lock
         t1 = t0 + timedelta(minutes=1)
         thermostat._active_model._slab_energy_pulses = [(t1, 6.0)]
         with patch("homeassistant.util.dt.utcnow", return_value=t1):
             await thermostat._async_control_heating(now=t1)
-        assert thermostat._planned_heating_hours == 0.0
-        assert thermostat._decision_key == DECISION_ANTICIPATED_DROP
         assert thermostat._fsm_state == FSM_RUNNING_MIN_LOCK
 
-        # Tick 3 (t0 + 32 min): past Danfoss 30-min lock, still latched -> continues running toward 45-min cap
+        # Tick 3 (t0 + 32 min): past Danfoss 30-min lock, large slab pulse keeps trajectory comfortable -> stops
         t32 = t0 + timedelta(minutes=32)
         thermostat._active_model._slab_energy_pulses = [(t32, 6.0)]
         with patch("homeassistant.util.dt.utcnow", return_value=t32):
             await thermostat._async_control_heating(now=t32)
-        assert thermostat._decision_key == DECISION_ANTICIPATED_DROP
-        assert thermostat._fsm_state == FSM_RUNNING_NORMAL
-
-        # Tick 4 (t0 + 46 min): peak_max_run_duration (45 min) reached -> stops cleanly and clears latch
-        t46 = t0 + timedelta(minutes=46)
-        with patch("homeassistant.util.dt.utcnow", return_value=t46):
-            await thermostat._async_control_heating(now=t46)
-        assert thermostat._decision_key == DECISION_PEAK_CYCLE_CAP
+        assert thermostat._decision_key == DECISION_ENERGY_BALANCE_SATISFIED
         assert thermostat._fsm_state == FSM_WAITING_MIN_OFF
-        assert thermostat._cycle_start_decision_key is None
 
     asyncio.run(_test())
 

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.11.0] - 2026-12-20
+
+### Added
+- **Dedicated `post_airing_recovery` Decision State (`const.py`, `strategy.py`, `translations/`)**: Emitted with remaining recovery duration and frozen `pre_airing_temp` reference instead of falling back to `idle` (`en`: *Post-airing recovery*, `fr`: *Récupération post-aération*).
+
+### Changed
+- **100% Trajectory-Driven Control (`strategy.py`)**: Removed `net_energy_needed_kwh`, `e_transit_kwh`, `forecast_energy_need_24h_kwh`, `planned_heating_hours`, `effective_capacity_kwh_k`, and the blind `[M-07]` `peak_cycle_latched` lock from `StrategyContext`.
+  - Off-Peak scheduling now uses a binary search over `predict_trajectory()` with a minimum free-coast horizon of `max(remaining_HC, 1.5 * effective_dead_time)` so heat already in transit in the slab is always accounted for, and stops cleanly when free coast stays comfortable and reaches `hc_ceiling`.
+  - Peak-hour control compares free-coast (`u = 0`) vs minimum-cycle pulse (`u = pulse`) directly, stopping running cycles once free coast recovers above `target_temp` (subject to the Danfoss 30-min lock), with distinct `decision_reason` strings for near-HC and MPC overshoot skips.
+- **Pure Thermal Models & Upstream Sensor Conditioning (`models/`, `climate.py`)**: Removed `window_open` and `in_post_airing_recovery` from `ModelObservation`. `climate.py` masks `room_temp = None` during window open and post-airing recovery so models run open-loop without assimilating cold drafts, and `predict_trajectory()` always starts from the internal estimated state.
+
+### Removed
+- **`estimate_energy_need_kwh()`** from `ThermalModelBase`, `Gamma1DModel`, and `Rc2NodeModel`.
+- **Energy-balance diagnostic sensors & attributes**: `forecast_energy_need_24h_kwh`, `slab_energy_in_transit_kwh`, and `planned_heating_hours` (diagnostic sensor count: `15 → 12`).
+
+### Fixed
+- **Post-Airing Recovery Self-Cancellation (`environment.py`, `climate.py`, `strategy.py`)**: Froze `_pre_airing_temp` on window opening, changed the expiration/early-exit check to `elif` so recovery never cancels on the same tick it arms, evaluated early rebound against `pre_airing_temp - tolerance`, and blocked `projected_error > rule_b_threshold` while recovery is active.
+- **`Rc2NodeModel.predict_trajectory()` Airing Fallback (`models/rc_2node.py`)**: Fixed inverted guard that fell back to raw cold `obs.room_temp` during window open/recovery instead of using the estimated internal state `_t_room_est`.
+- **State Restore Derivative Preservation (`models/gamma_1d.py`)**: Avoided resetting `_temp_derivative` and `_projection_history` during startup state restoration (`room_temp=None, outdoor_temp=None`).
+
+---
+
 ## [0.10.0] - 2026-12-17
 
 ### Added

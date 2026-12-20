@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-INTEGRATION_VERSION = "0.10.0"
+INTEGRATION_VERSION = "0.11.0"
 
 
 def get_integration_version() -> str:
@@ -69,9 +69,6 @@ DEMAND_CURVE_TIER_OUTDOOR_PERSISTENCE = "outdoor_persistence"
 DEMAND_CURVE_TIER_KALATA_DERIVATIVE = "kalata_derivative"
 
 # Predictive energy-balance telemetry attributes
-ATTR_FORECAST_ENERGY_NEED_24H_KWH = "forecast_energy_need_24h_kwh"
-ATTR_SLAB_ENERGY_IN_TRANSIT_KWH = "slab_energy_in_transit_kwh"
-ATTR_PLANNED_HEATING_HOURS = "planned_heating_hours"
 ATTR_DEMAND_CURVE_TIER = "demand_curve_tier"
 ATTR_OFF_PEAK_COMFORT_MARGIN = "off_peak_comfort_margin"
 MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K = 0.5  # Minimum effective room+slab thermal capacity (kWh/K)

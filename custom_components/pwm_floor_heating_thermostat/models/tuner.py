@@ -157,7 +157,7 @@ def check_eligibility(
             if 0.0 < dt_sec <= 1800.0:
                 heating_sec += dt_sec
         prev_heat = obs.heater_active
-        if obs.room_temp is not None and obs.outdoor_temp is not None and not obs.window_open:
+        if obs.room_temp is not None and obs.outdoor_temp is not None:
             delta_ts.append(obs.room_temp - obs.outdoor_temp)
 
     heating_hours = round(heating_sec / 3600.0, 2)
@@ -205,8 +205,6 @@ def evaluate_model_rms(
             obs.now_utc >= warmup_cutoff
             and obs.room_temp is not None
             and snap.predicted_for_now is not None
-            and not obs.window_open
-            and not obs.in_post_airing_recovery
         ):
             err = float(obs.room_temp) - float(snap.predicted_for_now)
             sq_errors.append(err * err)
@@ -330,11 +328,9 @@ def resample_series_to_observations(
             out.append(
                 ModelObservation(
                     now_utc=t,
-                    room_temp=cur_room,
+                    room_temp=None if cur_win else cur_room,
                     outdoor_temp=cur_out,
                     heater_active=cur_heat,
-                    window_open=cur_win,
-                    in_post_airing_recovery=False,
                 )
             )
         t += step

@@ -135,7 +135,7 @@ def test_e2e_legacy_unused_options_ignored_cleanly(mock_hass, base_config):
         with patch("homeassistant.util.dt.utcnow", return_value=t0):
             await thermostat._async_control_heating(now=t0)
             assert thermostat._decision_reason is not None
-            assert "Peak-hour strict top-up" in thermostat._decision_reason
+            assert "Peak-hour trajectory top-up" in thermostat._decision_reason
 
     asyncio.run(_test())
 

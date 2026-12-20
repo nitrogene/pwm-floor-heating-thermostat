@@ -238,15 +238,6 @@
       "model_error_rms": {
         "name": "Model error RMS (24h)"
       },
-      "forecast_energy_need_24h_kwh": {
-        "name": "Forecast energy need (24h)"
-      },
-      "slab_energy_in_transit_kwh": {
-        "name": "Slab energy in transit"
-      },
-      "planned_heating_hours": {
-        "name": "Planned heating hours"
-      },
       "heat_loss_measured_wk": {
         "name": "Measured heat loss (Mode A)"
       },

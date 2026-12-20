@@ -82,9 +82,6 @@ def test_diagnostics_returns_sanitized_data():
         assert live["dead_time_measured_hours"] == 2.30
         assert live["dead_time_samples_count"] == 3
         assert live["auto_calibrate_dead_time"] is False
-        assert live["forecast_energy_need_24h_kwh"] == 3.6
-        assert live["slab_energy_in_transit_kwh"] == 0.85
-        assert live["planned_heating_hours"] == 0.61
         assert live["demand_curve_tier"] == "weather_api"
         assert live["off_peak_comfort_margin"] == 0.3
         assert live["heating_hours_done_today"] == 0.5

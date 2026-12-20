@@ -45,8 +45,6 @@ def _generate_synthetic_rc2_observations(
                 room_temp=round(t_room, 3),
                 outdoor_temp=t_ext,
                 heater_active=heater_on,
-                window_open=False,
-                in_post_airing_recovery=False,
             )
         )
     return obs_list
@@ -71,7 +69,7 @@ def test_check_eligibility_thresholds():
 
     # 2 days only -> insufficient_days for min_days=7
     short_obs = [
-        ModelObservation(t0 + timedelta(minutes=5 * i), 19.0, 5.0, i % 40 < 10, False, False)
+        ModelObservation(t0 + timedelta(minutes=5 * i), 19.0, 5.0, i % 40 < 10)
         for i in range(2 * 24 * 12)
     ]
     rep_short = check_eligibility(short_obs, min_days=7)
@@ -80,7 +78,7 @@ def test_check_eligibility_thresholds():
 
     # 8 days with no cycles -> insufficient_cycles
     no_cycle_obs = [
-        ModelObservation(t0 + timedelta(minutes=5 * i), 19.0, 5.0, False, False, False)
+        ModelObservation(t0 + timedelta(minutes=5 * i), 19.0, 5.0, False)
         for i in range(8 * 24 * 12)
     ]
     rep_no_cyc = check_eligibility(no_cycle_obs, min_days=7)
@@ -89,7 +87,7 @@ def test_check_eligibility_thresholds():
 
     # 8 days with warm outdoor temp (delta_t = 1°C) -> insufficient_delta_t
     warm_obs = [
-        ModelObservation(t0 + timedelta(minutes=5 * i), 19.0, 18.0, (i % 60) < 12, False, False)
+        ModelObservation(t0 + timedelta(minutes=5 * i), 19.0, 18.0, (i % 60) < 12)
         for i in range(8 * 24 * 12)
     ]
     rep_warm = check_eligibility(warm_obs, min_days=7)

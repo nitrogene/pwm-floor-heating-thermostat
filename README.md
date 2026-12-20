@@ -48,25 +48,29 @@ Traditional hydronic heating systems rely on a **Heating Curve (*Loi d'eau*)**, 
 2. **Phase Lag & The Morning Cold Dip**: When a winter night freeze occurs at 04:00 AM, a reactive heating curve responds at 04:00 AM. But with a theta = 2.25 h dead time, heat only emerges into the living space around 06:30 or 07:00 AM—resulting in the infamous morning temperature drop.
 3. **Blindness to Tariff Opportunities**: A heating curve forces heating whenever outdoor temperature is cold, regardless of peak electricity pricing.
 
-### The Solution: Pluggable Predictive Thermal Engine & Trajectory MPC (`v0.10.0`)
-Instead of varying supply temperature or running a blind midnight-reset quota, **`pwm_floor_heating_thermostat` computes a rolling 24-hour thermal demand curve** and delegates state estimation, trajectory simulation, and energy-need calculation to a pluggable thermal model:
-* **2-Node RC Model (`rc_2node`, recommended):** Coupled Slab + Room state-space observer (Luenberger filter + 2nd-order Runge-Kutta trajectory projection) estimating live slab temperature (`slab_temp_est`), slab heat release ($P_{\text{slab}}$), stored slab energy in transit ($E_{\text{transit}}$), and slow free gains (`free_gain_w`, 4h EMA of $P_{\text{residual}}$ decaying over 2h in projections), calibrated via built-in **Auto-Tune** (`OptionsFlow`) over `recorder` history.
-* **1D Gamma Model (`gamma_1d`, legacy):** Kalata $\alpha\text{-}\beta$ observer paired with a 2nd-order gamma slab diffusion kernel, pure heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$, and optional online Mode A/B calibration (`supports_online_calibration = True`).
-* **Shadow Models:** Any model can run passively in parallel (`shadow_models`) to compare 24h `model_error_rms` and projected trajectories before switching `active_model`.
-> `P_need(t) = H_eff * max(0, T_target - T_ext(t))` [kW]
-> `E_net = max(0, ∫ P_need(t) dt - C_eff * (T_cur - T_target) - E_transit)` [kWh]
+### The Solution: 100% Trajectory-Driven Control & Pure Thermal Models (`v0.11.0`)
+Instead of varying supply temperature or coupling the decision brain to a separate `kWh` energy-balance quota, **`pwm_floor_heating_thermostat` separates control into 4 clean blocks** where the active thermal model's predicted temperature trajectory `T(t)` is the **single source of truth**:
+1. **Sensor Conditioning (`environment.py` / `climate.py`):** Detects open windows and post-airing recovery (`pre_airing_temp`), tracks the stale-sensor watchdog, and masks `room_temp = None` upstream when the ambient reading is polluted by cold airing drafts.
+2. **Pure Thermal Model (`models/gamma_1d.py` | `models/rc_2node.py`):**
+   * **2-Node RC Model (`rc_2node`, recommended):** Coupled Slab + Room state-space observer (Luenberger filter + 2nd-order Runge-Kutta trajectory projection) estimating live slab temperature (`slab_temp_est`), slab heat release ($P_{\text{slab}}$), and slow free gains (`free_gain_w`, 4h EMA of $P_{\text{residual}}$ decaying over 2h in projections), calibrated via built-in **Auto-Tune** (`OptionsFlow`) over `recorder` history.
+   * **1D Gamma Model (`gamma_1d`, legacy):** Kalata $\alpha\text{-}\beta$ observer paired with a 2nd-order gamma slab diffusion kernel, pure heat balance $H(t) = \text{Slab}(t) - \text{Ext}(t)$, and optional online Mode A/B calibration (`supports_online_calibration = True`).
+   * **Shadow Models:** Any model can run passively in parallel (`shadow_models`) to compare 24h `model_error_rms` and projected trajectories before switching `active_model`.
+   * Models never inspect `window_open` or `in_post_airing_recovery`: when `room_temp` is `None`, they evolve open-loop without assimilating cold drafts, and `predict_trajectory()` always starts from the internal estimated state.
+3. **Trajectory Decision Brain (`strategy.py`):** Compares simulated free-coast (`u = 0`) and heating (`u = pulse`) trajectories `T(t)` directly against `target_temp`, tariff windows, and thermal safety cutoffs — with zero `kWh` energy-balance inputs or blind cycle latches.
+4. **Danfoss Compressor FSM (`compressor_fsm.py`):** Enforces incompressible mechanical protections (`30 min` min ON, `15 min` min OFF, stagger delay, daily cycle budget).
 
-#### 3-Tier Demand Curve Fallback Cascade (Mandatory `weather_entity` + `outdoor_sensor`)
+#### 3-Tier Weather Forecast Cascade (Mandatory `weather_entity` + `outdoor_sensor`)
 1. **Tier 1 (`weather_api` — Primary):** Hourly weather forecast curve over the next 24h via `weather.get_forecasts(type="hourly")` (15-min cache, persisted across restarts).
 2. **Tier 2 (`outdoor_persistence` — Local Fallback):** Rolling 24h local persistence profile from `outdoor_sensor` when the weather API is unavailable.
-3. **Tier 3 (`kalata_derivative` — Degraded Fallback):** Observed passive cooling derivative $dT/dt$ from the Kalata observer ($P \approx -C_{\text{eff}} \cdot dT/dt$) if `outdoor_sensor` is also unavailable or stale.
+3. **Tier 3 (`kalata_derivative` — Degraded Fallback):** Observed passive cooling derivative $dT/dt$ from the observer when `outdoor_sensor` is also unavailable or stale.
 
 #### Unified Off-Peak (HC) & Peak (HP) Regulation
-* **Off-Peak (HC) End-of-Window Scheduling & MPC Check:** Computes the exact energy required until the next off-peak slot, subtracts current excess room heat and $E_{\text{transit}}$, and schedules the required heating pulse(s) toward the **end of the off-peak window**. Before starting, forward free-coast simulation (`predict_trajectory`) verifies whether the room already reaches `target + off_peak_comfort_margin` (default **`+0.3°C`**) by `t_hc_end` without running the compressor.
-* **Peak (HP) Strict Top-Up & Trajectory Guard:** Only triggers short top-up cycles (`peak_max_run_duration`, default `45 min`) if an energy deficit exists before the next off-peak window **and** the trajectory (`+θ` or forward simulation up to `max(1.5·θ, 3h)`) drops below threshold — while blocking startups whose simulated minimum cycle would breach `target + hard_overshoot_margin` (preserving `-1.5°C` emergency and `-0.8°C` comfort safety overrides).
+* **Off-Peak (HC) Trajectory Scheduling:** Checks the free-coast trajectory over at least `max(remaining_HC, 1.5 * effective_dead_time)` so heat already in transit inside the slab is always seen. If free coast stays above `target_temp - rule_b_threshold` and reaches `target + off_peak_comfort_margin` (default **`+0.3°C`**), heating is skipped or stopped cleanly. Otherwise, a binary search over `predict_trajectory()` finds the latest start time before `t_hc_end` (`off_peak_deferred` → `off_peak_precharge`).
+* **Peak (HP) Free-vs-Pulse Control:** Compares the forward free-coast trajectory (`u = 0`) against a minimum-duration pulse (`u = pulse`). Starts top-up cycles (`peak_max_run_duration`, default `45 min`) only when trajectory drop exceeds threshold, not near HC, and the pulse will not breach `target + hard_overshoot_margin`. Running cycles stop cleanly once the free-coast trajectory recovers above `target_temp` (subject to the Danfoss 30-min lock), preserving `-1.5°C` emergency and `-0.8°C` comfort safety overrides.
+* **Post-Airing Recovery (`post_airing_recovery`):** Arms reliably on window closure (using `pre_airing_temp` frozen at window opening), masks `room_temp = None` to the model, blocks pessimistic `projected_error` startups during stabilization, and emits its own diagnostic decision state until early rebound or timeout.
 
 #### Zero-Impact Home Assistant Restart Persistence
-All time-stamped model state is persisted in Home Assistant's `Store` (`.storage/pwm_floor_heating.<unique_id>`) and flushed on `EVENT_HOMEASSISTANT_STOP`: Danfoss FSM locks (`30 min` ON / `15 min` OFF), timestamped slab energy-in-transit pulses (`E_transit`), rolling 24h `outdoor_sensor` history, cached hourly weather curve, Kalata observer state, and open-window / post-airing recovery windows (`_window_recovery_until`). Elapsed downtime is accurately subtracted on boot.
+All time-stamped model state is persisted in Home Assistant's `Store` (`.storage/pwm_floor_heating.<unique_id>`) and flushed on `EVENT_HOMEASSISTANT_STOP`: Danfoss FSM locks (`30 min` ON / `15 min` OFF), timestamped slab diffusion pulses, rolling 24h `outdoor_sensor` history, cached hourly weather curve, observer state, and open-window / post-airing recovery windows (`_window_recovery_until`). Elapsed downtime is accurately subtracted on boot.
 
 #### Thermodynamic Model Parameters & Calculated Quantities (`v0.10.0`)
 
@@ -93,29 +97,26 @@ All time-stamped model state is persisted in Home Assistant's `Store` (`.storage
 | $T_{\text{pred\_now}}(t)$ (`temp_predicted_for_now`) | **°C** | Lagged prediction made at $t - \theta_{\text{eff}}$ for now | Interpolated $T_{\text{proj}}(t - \theta_{\text{eff}})$ |
 | `model_error` | **°C** | Live prediction error | $T_{\text{measured}}(t) - T_{\text{pred\_now}}(t)$ |
 
-#### Companion Diagnostic Sensors (`v0.10.0`)
+#### Companion Diagnostic Sensors (`12` entities)
 | Sensor Key | Unit / Type | Description |
 | :--- | :--- | :--- |
 | `temp_projected_ahead` | °C | Projected room temperature at $t + \theta_{\text{eff}}$ via active model (`rc_2node` RK2 or `gamma_1d` heat balance) |
 | `slab_temp_est` | °C | Estimated slab temperature (climate attribute, when `rc_2node` is active) |
 | `free_gain_w` | W | Slow 4h EMA of unmodeled free gains from $P_{\text{residual}}$ (climate attribute, when `rc_2node` is active) |
 | `temp_predicted_for_now` | °C | Lagged prediction $T_{\text{projected}}(t - \theta_{\text{eff}})$ for direct superposition with actual temperature |
-| `temp_derivative_hourly` | °C/h | Smoothed Kalata hourly temperature slope |
+| `temp_derivative_hourly` | °C/h | Smoothed hourly temperature slope |
 | `model_error` / `model_error_rms` | °C | Live prediction error and 24h passive-cooling RMS |
-| `forecast_energy_need_24h_kwh` | kWh | Rolling 24h integral of the demand curve $P_{\text{need}}(t)$ |
-| `slab_energy_in_transit_kwh` | kWh | Thermal energy currently propagating through the slab ($E_{\text{transit}}$) |
 | `slab_power_w` | W | Instantaneous thermal power currently released by the slab ($P_{\text{slab}}$) |
 | `heat_loss_power_w` | W | Instantaneous envelope heat loss ($P_{\text{ext}}$) |
 | `residual_power_w` | W | Unexplained thermal power ($P_{\text{residual}} = C_{\text{eff}} \cdot dT/dt - (P_{\text{slab}} - P_{\text{ext}})$) |
-| `planned_heating_hours` | h | Remaining compressor runtime required over the active horizon |
 | `heat_loss_measured_wk` | W/K | Empirically measured heat loss $H$ (Mode A 24h energy balance) |
 | `fsm_state` | enum | Compressor state (`idle`, `running_min_lock`, `running_normal`, `waiting_min_off`) |
 | `next_transition_time` | timestamp | Predicted next turn-on or turn-off timestamp |
-| `decision` | enum | Translated decision reason (`off_peak_precharge`, `off_peak_deferred`, `energy_balance_satisfied`, `anticipated_drop`, etc.) |
+| `decision` | enum | Translated decision reason (`off_peak_precharge`, `off_peak_deferred`, `energy_balance_satisfied`, `anticipated_drop`, `post_airing_recovery`, etc.) |
 
-#### Migration Guide (`v0.3.x` → `v0.4.0` Breaking Changes)
-* `weather_entity` is now **required** alongside `outdoor_sensor` in ConfigFlow / OptionsFlow.
-* Legacy midnight quota options and entities (`enforce_daily_quota`, `enforce_daily_quota_sensor`, `energy_quota_24h_kwh`, `heating_hours_remaining_24h`, `daily_quota_blocked`, `unserved_quota_carryover_hours`, `use_weather_forecast_average`) have been removed and replaced by `forecast_energy_need_24h_kwh`, `slab_energy_in_transit_kwh`, `planned_heating_hours`, `off_peak_comfort_margin`, `off_peak_end_entity`, and `off_peak_duration_hours`. Update Lovelace dashboards accordingly.
+#### Migration Notes
+* **`v0.10.x` → `v0.11.0`:** Diagnostic sensors and attributes `forecast_energy_need_24h_kwh`, `slab_energy_in_transit_kwh`, and `planned_heating_hours` have been removed. Remove those rows from Lovelace dashboards if present. No ConfigFlow or YAML reconfiguration is required.
+* **`v0.3.x` → `v0.4.0`:** `weather_entity` is required alongside `outdoor_sensor` in ConfigFlow / OptionsFlow, and legacy midnight quota options were removed.
 
 ---
 

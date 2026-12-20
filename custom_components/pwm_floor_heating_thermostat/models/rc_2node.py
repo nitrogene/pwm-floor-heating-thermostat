@@ -137,10 +137,22 @@ class Rc2NodeModel(ThermalModelBase):
         t_ext = obs.outdoor_temp if obs.outdoor_temp is not None else 5.0
         u = 1.0 if obs.heater_active else 0.0
 
-        if obs.window_open or obs.in_post_airing_recovery:
-            self._last_window_ts = now
-
         if t_obs is None:
+            if self._t_slab is None or self._t_room_est is None or self._last_update is None:
+                return self._build_snapshot(obs)
+            self._last_window_ts = now
+            dt_sec = (now - self._last_update).total_seconds()
+            if dt_sec >= 20.0:
+                dt_h = min(dt_sec, 900.0) / 3600.0
+                self._t_slab, self._t_room_est = self._rk2_step(
+                    self._t_slab, self._t_room_est, u, t_ext, t_ext, dt_h
+                )
+                self._derivative_smooth = 0.0
+                self._last_update = now
+            traj = self.predict_trajectory(obs, self._lookahead_hours, u_profile=0.0, dt_minutes=5.0)
+            if traj:
+                self._temp_projected = round(traj[-1], 2)
+                self._projection_history.append((now, self._temp_projected))
             return self._build_snapshot(obs)
 
         if self._t_slab is None or self._t_room_est is None or self._last_update is None:
@@ -154,31 +166,25 @@ class Rc2NodeModel(ThermalModelBase):
                 dt_h = min(dt_sec, 900.0) / 3600.0
                 ts0 = self._t_slab
                 tr0 = self._t_room_est
-                if obs.window_open or obs.in_post_airing_recovery:
-                    self._t_slab = ts0 + dt_h * (self._p_chauffe * u - self._a * (ts0 - t_obs))
-                    self._t_room_est = float(t_obs)
-                    self._derivative_smooth = 0.0
-                else:
-                    innov = float(t_obs) - tr0
-                    ds = self._p_chauffe * u - self._a * (ts0 - tr0) + self._l_slab * innov
-                    dr = self._b * (ts0 - tr0) - self._k_ext * (tr0 - t_ext) + self._l_room * innov
-                    self._t_slab = ts0 + dt_h * ds
-                    self._t_room_est = tr0 + dt_h * dr
-                    alpha_v = min(1.0, dt_h / 1.0)
-                    self._derivative_smooth = max(
-                        -2.5,
-                        min(2.5, self._derivative_smooth + alpha_v * (dr - self._derivative_smooth)),
-                    )
-                    if t_obs is not None:
-                        c_room_wh_k = self._c_room_kwh_k * 1000.0
-                        slab_w_now = max(0.0, self._b * c_room_wh_k * (self._t_slab - float(t_obs)))
-                        loss_w_now = self._heat_loss_wk * max(0.0, float(t_obs) - t_ext)
-                        res_w_now = (c_room_wh_k * self._derivative_smooth) - (slab_w_now - loss_w_now)
-                        alpha_fg = min(0.05, dt_h / 4.0)
-                        self._free_gain_w = max(
-                            -300.0,
-                            min(1500.0, self._free_gain_w + alpha_fg * (res_w_now - self._free_gain_w)),
-                        )
+                innov = float(t_obs) - tr0
+                ds = self._p_chauffe * u - self._a * (ts0 - tr0) + self._l_slab * innov
+                dr = self._b * (ts0 - tr0) - self._k_ext * (tr0 - t_ext) + self._l_room * innov
+                self._t_slab = ts0 + dt_h * ds
+                self._t_room_est = tr0 + dt_h * dr
+                alpha_v = min(1.0, dt_h / 1.0)
+                self._derivative_smooth = max(
+                    -2.5,
+                    min(2.5, self._derivative_smooth + alpha_v * (dr - self._derivative_smooth)),
+                )
+                c_room_wh_k = self._c_room_kwh_k * 1000.0
+                slab_w_now = max(0.0, self._b * c_room_wh_k * (self._t_slab - float(t_obs)))
+                loss_w_now = self._heat_loss_wk * max(0.0, float(t_obs) - t_ext)
+                res_w_now = (c_room_wh_k * self._derivative_smooth) - (slab_w_now - loss_w_now)
+                alpha_fg = min(0.05, dt_h / 4.0)
+                self._free_gain_w = max(
+                    -300.0,
+                    min(1500.0, self._free_gain_w + alpha_fg * (res_w_now - self._free_gain_w)),
+                )
                 self._last_update = now
 
         # Forward projection at lookahead_hours assuming compressor OFF (u = 0)
@@ -234,7 +240,6 @@ class Rc2NodeModel(ThermalModelBase):
         slab_power_w: float | None = None
         heat_loss_w: float | None = None
         residual_w: float | None = None
-        slab_energy_in_transit_kwh: float | None = None
 
         c_room_kwh_k = self._c_room_kwh_k
         c_slab_kwh_k = self._c_slab_kwh_k
@@ -246,14 +251,6 @@ class Rc2NodeModel(ThermalModelBase):
                 heat_loss_w = round(self._heat_loss_wk * max(0.0, t_room - t_ext), 1)
                 net_w = c_room_wh_k * self._derivative_smooth
                 residual_w = round(net_w - (slab_power_w - heat_loss_w), 1)
-                t_slab_eq = t_room + (self._k_ext / self._b) * max(0.0, t_room - t_ext)
-                slab_energy_in_transit_kwh = round(c_slab_kwh_k * max(0.0, self._t_slab - t_slab_eq), 2)
-            elif obs.outdoor_forecast_hourly:
-                t_ext_fc = obs.outdoor_forecast_hourly[0][1]
-                t_slab_eq = t_room + (self._k_ext / self._b) * max(0.0, t_room - t_ext_fc)
-                slab_energy_in_transit_kwh = round(c_slab_kwh_k * max(0.0, self._t_slab - t_slab_eq), 2)
-            else:
-                slab_energy_in_transit_kwh = round(c_slab_kwh_k * max(0.0, self._t_slab - t_room), 2)
 
         return ModelSnapshot(
             filtered_temp=round(self._t_room_est, 2) if self._t_room_est is not None else t_room,
@@ -266,7 +263,6 @@ class Rc2NodeModel(ThermalModelBase):
             slab_power_w=slab_power_w,
             heat_loss_power_w=heat_loss_w,
             residual_power_w=residual_w,
-            slab_energy_in_transit_kwh=slab_energy_in_transit_kwh,
             effective_heat_loss_wk=round(self._heat_loss_wk, 1),
             effective_dead_time_hours=round(self._lookahead_hours, 2),
             effective_capacity_kwh_k=round(c_room_kwh_k + c_slab_kwh_k, 2),
@@ -281,7 +277,7 @@ class Rc2NodeModel(ThermalModelBase):
         dt_minutes: float = 5.0,
     ) -> list[float]:
         """Simulate future room temperatures without mutating observer state."""
-        if obs.room_temp is None or horizon_hours <= 0.0:
+        if (self._t_room_est is None and obs.room_temp is None) or horizon_hours <= 0.0:
             return []
 
         dt_h = max(1.0, float(dt_minutes)) / 60.0
@@ -289,11 +285,7 @@ class Rc2NodeModel(ThermalModelBase):
         t_ext_series = resolve_outdoor_series(obs, n_steps + 1, dt_h)
         u_series = expand_u_profile(u_profile, n_steps)
 
-        tr = (
-            float(self._t_room_est)
-            if self._t_room_est is not None and not (obs.window_open or obs.in_post_airing_recovery)
-            else float(obs.room_temp)
-        )
+        tr = float(self._t_room_est) if self._t_room_est is not None else float(obs.room_temp)
         ts = (
             float(self._t_slab)
             if self._t_slab is not None
@@ -318,46 +310,6 @@ class Rc2NodeModel(ThermalModelBase):
             tr += dt_h * q_int_step
             out.append(round(tr, 3))
         return out
-
-    def estimate_energy_need_kwh(
-        self,
-        obs: ModelObservation,
-        target_temp: float,
-        horizon_hours: float,
-        hourly_outdoor_temps: list[float] | None = None,
-    ) -> float:
-        """Estimate net thermal energy (kWh) required over horizon_hours."""
-        if horizon_hours <= 0.0:
-            return 0.0
-
-        n_hours = max(1, int(math.ceil(horizon_hours)))
-        if hourly_outdoor_temps:
-            temps = list(hourly_outdoor_temps[:n_hours])
-            while len(temps) < n_hours:
-                temps.append(temps[-1])
-        else:
-            t_ext = obs.outdoor_temp if obs.outdoor_temp is not None else 5.0
-            temps = [t_ext] * n_hours
-
-        gross_kwh = 0.0
-        remaining = float(horizon_hours)
-        for t_ext in temps:
-            frac = min(1.0, remaining)
-            gross_kwh += (self._heat_loss_wk * max(0.0, target_temp - t_ext) / 1000.0) * frac
-            remaining -= frac
-
-        # Subtract stored slab thermal excess above equilibrium at target_temp
-        stored_excess_kwh = 0.0
-        if self._t_slab is not None and obs.room_temp is not None:
-            c_room_kwh_k = self._c_room_kwh_k
-            c_slab_kwh_k = self._c_slab_kwh_k
-            t_ext_now = obs.outdoor_temp if obs.outdoor_temp is not None else temps[0]
-            t_slab_eq = target_temp + (self._k_ext / self._b) * max(0.0, target_temp - t_ext_now)
-            stored_excess_kwh = (
-                c_room_kwh_k * (obs.room_temp - target_temp)
-                + c_slab_kwh_k * (self._t_slab - t_slab_eq)
-            )
-        return round(max(0.0, gross_kwh - stored_excess_kwh), 3)
 
     def dump_state(self) -> dict[str, Any]:
         """Serialize observer state to JSON-compatible dict."""

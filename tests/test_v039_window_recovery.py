@@ -23,7 +23,6 @@ from custom_components.pwm_floor_heating_thermostat.const import (
     CONF_WINDOW_DETECTION,
     CONF_WINDOW_SENSOR,
     CONF_WINDOW_TIMEOUT,
-    DECISION_ANTICIPATED_DROP,
     DECISION_ENERGY_BALANCE_SATISFIED,
     DECISION_POST_AIRING_RECOVERY,
     DECISION_WINDOW_OPEN,
@@ -280,18 +279,12 @@ def _make_strategy_ctx(**overrides):
         "derivative_smooth": 0.054,
         "model_error_rms": 0.3,
         "effective_dead_time": 2.0,
-        "effective_capacity_kwh_k": 7.03,
         "outdoor_ref": 7.2,
         "off_peak_active": False,
         "t_hc_end": None,
         "hours_until_next_hc": 10.0,
-        "forecast_energy_need_24h_kwh": 16.59,
-        "net_energy_needed_kwh": 1.76,
-        "planned_heating_hours": 0.54,
-        "e_transit_kwh": 7.03,
         "fsm_state": FSM_IDLE,
         "cycle_start_time": now - timedelta(minutes=40),
-        "cycle_start_decision_key": None,
         "last_stop_time": None,
         "last_stop_decision_key": None,
         "min_cycle_duration": timedelta(minutes=30),
@@ -324,7 +317,6 @@ def test_strategy_in_recovery_blocks_projected_drop_and_emits_decision():
         cur_temp=18.2,
         target_temp=19.0,
         projected_temp=17.9,
-        net_energy_needed_kwh=6.0,
         in_recovery=True,
         window_recovery_until=now + timedelta(minutes=55),
         pre_airing_temp=19.3,
@@ -336,25 +328,24 @@ def test_strategy_in_recovery_blocks_projected_drop_and_emits_decision():
     assert "19.3°C" in decision.decision_reason
 
 
-def test_strategy_peak_cycle_latch_respects_m07_contract():
-    """Verify [M-07] active peak cycle stays latched while error > min threshold until peak cap."""
+def test_strategy_peak_cycle_stops_when_trajectory_recovers_above_target():
+    """Verify running peak cycle stops cleanly once predicted free trajectory stays >= target."""
     ctx = _make_strategy_ctx(
         fsm_state=FSM_RUNNING_NORMAL,
-        cycle_start_decision_key=DECISION_ANTICIPATED_DROP,
         cur_temp=18.7,
         target_temp=19.0,
         projected_temp=19.06,
-        net_energy_needed_kwh=1.76,
+        predict_trajectory_fn=lambda h, u=0.0, dt=15.0: [19.05] * 12,
     )
     decision = evaluate_heating_strategy(ctx)
-    assert decision.should_heat is True
-    assert decision.decision_key == DECISION_ANTICIPATED_DROP
+    assert decision.should_heat is False
+    assert decision.decision_key == DECISION_ENERGY_BALANCE_SATISFIED
+    assert "predicted trajectory stays comfortable" in decision.decision_reason
 
 
 def test_strategy_peak_skip_reasons_are_distinct():
-    """Verify near_hc and MPC overshoot skips emit accurate reasons instead of balance-met."""
+    """Verify near_hc and MPC overshoot skips emit accurate reasons."""
     ctx_near = _make_strategy_ctx(
-        net_energy_needed_kwh=6.0,
         hours_until_next_hc=0.8,
         projected_temp=18.2,
     )
@@ -364,7 +355,6 @@ def test_strategy_peak_skip_reasons_are_distinct():
     assert "near off-peak window" in dec_near.decision_reason
 
     ctx_mpc = _make_strategy_ctx(
-        net_energy_needed_kwh=6.0,
         hours_until_next_hc=8.0,
         projected_temp=18.2,
         predict_trajectory_fn=lambda h, u=0.0, dt=15.0: (

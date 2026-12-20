@@ -134,13 +134,9 @@ def test_weather_forecast_24h_average(base_config):
         assert thermostat._weather_outage_fallback_active is False
         assert thermostat._demand_curve_tier == DEMAND_CURVE_TIER_WEATHER_API
 
-        # Delta T = 19.0 - 10.0 = 9.0 K -> (15.0 W/K * 9.0 K * 24h) / 1000 = 3.24 kWh
-        assert thermostat._forecast_energy_need_24h_kwh == 3.24
-
         attrs = thermostat.extra_state_attributes
         assert attrs["forecast_outdoor_temp_24h"] == 10.0
         assert attrs["weather_outage_fallback_active"] is False
-        assert attrs["forecast_energy_need_24h_kwh"] == 3.24
 
     asyncio.run(_test())
 
@@ -168,11 +164,9 @@ def test_weather_outage_fallback_to_outdoor_persistence(base_config):
         assert thermostat._weather_outage_fallback_active is True
         assert thermostat._demand_curve_tier == DEMAND_CURVE_TIER_OUTDOOR_PERSISTENCE
         assert thermostat._forecast_outdoor_temp_24h == 8.0
-        assert thermostat._forecast_energy_need_24h_kwh == 3.96
 
         attrs = thermostat.extra_state_attributes
         assert attrs["weather_outage_fallback_active"] is True
-        assert attrs["forecast_energy_need_24h_kwh"] == 3.96
 
     asyncio.run(_test())
 

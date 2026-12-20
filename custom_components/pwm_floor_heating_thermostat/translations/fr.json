@@ -239,15 +239,6 @@
       "model_error_rms": {
         "name": "Erreur quadratique moyenne modèle (RMS 24h)"
       },
-      "forecast_energy_need_24h_kwh": {
-        "name": "Besoin énergétique prévisionnel (24h)"
-      },
-      "slab_energy_in_transit_kwh": {
-        "name": "Énergie en transit (dalle)"
-      },
-      "planned_heating_hours": {
-        "name": "Heures de chauffe prévues"
-      },
       "heat_loss_measured_wk": {
         "name": "Déperdition mesurée (Mode A)"
       },

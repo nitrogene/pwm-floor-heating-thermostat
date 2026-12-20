@@ -17,10 +17,8 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     EntityCategory,
-    UnitOfEnergy,
     UnitOfPower,
     UnitOfTemperature,
-    UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -110,39 +108,6 @@ SENSOR_TYPES: tuple[PwmSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda t: t._model_error_rms if hasattr(t, "_model_error_rms") else None,
-    ),
-    PwmSensorEntityDescription(
-        key="forecast_energy_need_24h_kwh",
-        translation_key="forecast_energy_need_24h_kwh",
-        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
-        device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda t: round(t._forecast_energy_need_24h_kwh, 2)
-        if hasattr(t, "_forecast_energy_need_24h_kwh") and t._forecast_energy_need_24h_kwh is not None
-        else None,
-    ),
-    PwmSensorEntityDescription(
-        key="slab_energy_in_transit_kwh",
-        translation_key="slab_energy_in_transit_kwh",
-        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
-        device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda t: round(t._slab_energy_in_transit_kwh, 2)
-        if hasattr(t, "_slab_energy_in_transit_kwh") and t._slab_energy_in_transit_kwh is not None
-        else None,
-    ),
-    PwmSensorEntityDescription(
-        key="planned_heating_hours",
-        translation_key="planned_heating_hours",
-        native_unit_of_measurement=UnitOfTime.HOURS,
-        device_class=SensorDeviceClass.DURATION,
-        state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda t: round(t._planned_heating_hours, 2)
-        if hasattr(t, "_planned_heating_hours") and t._planned_heating_hours is not None
-        else None,
     ),
     PwmSensorEntityDescription(
         key="heat_loss_measured_wk",

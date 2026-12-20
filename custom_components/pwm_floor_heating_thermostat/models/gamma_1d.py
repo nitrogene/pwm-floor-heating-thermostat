@@ -173,6 +173,19 @@ class Gamma1DModel(ThermalModelBase):
             if self._model_error_history:
                 sq_sum = sum(err * err for _, err in self._model_error_history)
                 self._model_error_rms = round(math.sqrt(sq_sum / len(self._model_error_history)), 2)
+            if self._filtered_temp is None or obs.outdoor_temp is None:
+                return self._build_snapshot(obs)
+            self._was_frozen = True
+            self._temp_derivative = 0.0
+            self._derivative_smooth = 0.0
+            self._observer_last_update = now
+            self._temp_projected = round(self._filtered_temp, 2)
+            self._heat_loss_power_w = round(
+                self._effective_heat_loss * max(0.0, self._filtered_temp - obs.outdoor_temp), 1
+            )
+            self._residual_power_w = None
+            self._projection_history.append((now, self._temp_projected))
+            self._projection_history = [(t, v) for t, v in self._projection_history if t >= cutoff_proj]
             return self._build_snapshot(obs)
 
         cur_temp = float(obs.room_temp)
@@ -184,24 +197,6 @@ class Gamma1DModel(ThermalModelBase):
             self._observer_last_update = now
             self._temp_projected = cur_temp
             self._projection_history.append((now, self._temp_projected))
-            return self._build_snapshot(obs)
-
-        if obs.window_open or obs.in_post_airing_recovery:
-            self._was_frozen = True
-            self._temp_derivative = 0.0
-            self._derivative_smooth = 0.0
-            self._observer_last_update = now
-            self._temp_projected = round(self._filtered_temp, 2)
-            if obs.outdoor_temp is not None:
-                self._heat_loss_power_w = round(
-                    self._effective_heat_loss * max(0.0, self._filtered_temp - obs.outdoor_temp), 1
-                )
-            else:
-                self._heat_loss_power_w = None
-            self._residual_power_w = None
-            self._projection_history.append((now, self._temp_projected))
-            cutoff_proj = now - timedelta(hours=max(4.0, (self._effective_dead_time * 2.0) + 1.0))
-            self._projection_history = [(t, v) for t, v in self._projection_history if t >= cutoff_proj]
             return self._build_snapshot(obs)
 
         if self._was_frozen:
@@ -301,7 +296,6 @@ class Gamma1DModel(ThermalModelBase):
             slab_power_w=self._slab_power_w,
             heat_loss_power_w=self._heat_loss_power_w,
             residual_power_w=self._residual_power_w,
-            slab_energy_in_transit_kwh=self._slab_energy_in_transit_kwh,
             effective_heat_loss_wk=round(self._effective_heat_loss, 1),
             effective_dead_time_hours=round(self._effective_dead_time, 2),
             effective_capacity_kwh_k=round(self._thermal_capacity_kwh_k, 2),
@@ -315,7 +309,7 @@ class Gamma1DModel(ThermalModelBase):
         dt_minutes: float = 5.0,
     ) -> list[float]:
         """Simulate future room temperatures under gamma kernel without mutating state."""
-        if obs.room_temp is None or horizon_hours <= 0.0:
+        if (self._filtered_temp is None and obs.room_temp is None) or horizon_hours <= 0.0:
             return []
 
         dt_h = max(1.0, float(dt_minutes)) / 60.0
@@ -338,40 +332,6 @@ class Gamma1DModel(ThermalModelBase):
             tr = tr + (e_slab - e_ext) / c_eff
             out.append(round(tr, 3))
         return out
-
-    def estimate_energy_need_kwh(
-        self,
-        obs: ModelObservation,
-        target_temp: float,
-        horizon_hours: float,
-        hourly_outdoor_temps: list[float] | None = None,
-    ) -> float:
-        """Estimate net thermal energy (kWh) required over horizon_hours."""
-        if horizon_hours <= 0.0:
-            return 0.0
-
-        n_hours = max(1, int(math.ceil(horizon_hours)))
-        if hourly_outdoor_temps:
-            temps = list(hourly_outdoor_temps[:n_hours])
-            while len(temps) < n_hours:
-                temps.append(temps[-1])
-        else:
-            t_ext = obs.outdoor_temp if obs.outdoor_temp is not None else 5.0
-            temps = [t_ext] * n_hours
-
-        gross_kwh = 0.0
-        remaining = float(horizon_hours)
-        for t_ext in temps:
-            frac = min(1.0, remaining)
-            gross_kwh += (self._effective_heat_loss * max(0.0, target_temp - t_ext) / 1000.0) * frac
-            remaining -= frac
-
-        room_excess = (
-            self._thermal_capacity_kwh_k * (float(obs.room_temp) - target_temp)
-            if obs.room_temp is not None
-            else 0.0
-        )
-        return round(max(0.0, gross_kwh - room_excess - self._slab_energy_in_transit_kwh), 3)
 
     def dump_state(self) -> dict[str, Any]:
         """Serialize Gamma 1D + Kalata state to JSON-compatible dict."""
