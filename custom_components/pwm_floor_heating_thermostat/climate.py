@@ -74,12 +74,15 @@ from .const import (
     ATTR_HEAT_LOSS_POWER_W,
     ATTR_KALATA_PROCESS_NOISE,
     ATTR_MODEL_ERROR_RMS,
+    ATTR_NEXT_SCHEDULE_CHANGE,
+    ATTR_NEXT_SCHEDULE_TEMP,
     ATTR_NEXT_TRANSITION_REASON,
     ATTR_NEXT_TRANSITION_TIME,
     ATTR_NEXT_TRANSITION_TYPE,
     ATTR_OFF_PEAK_COMFORT_MARGIN,
     ATTR_RESIDUAL_POWER_W,
     ATTR_RULE_B_THRESHOLD,
+    ATTR_SCHEDULE_ENTITY,
     ATTR_SENSOR_STALE,
     ATTR_SLAB_POWER_W,
     ATTR_WEATHER_OUTAGE_FALLBACK_ACTIVE,
@@ -117,6 +120,7 @@ from .const import (
     CONF_POST_AIRING_RECOVERY_TOLERANCE,
     CONF_POWER_WATTS,
     CONF_RULE_B_MIN_THRESHOLD,
+    CONF_SCHEDULE_ENTITY,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
     CONF_SHADOW_MODELS,
     CONF_STAGGER_DELAY,
@@ -182,12 +186,16 @@ from .const import (
     MIN_HEAT_LOSS_RATIO,
     MIN_HEAT_LOSS_WK,
     MULTI_ZONE_STARTUP_COOLDOWN_SECONDS,
+    PRESET_AUTO,
     WEATHER_FORECAST_CACHE_TTL_SECONDS,
 )
 from .environment import (
     build_hourly_demand_curve,
     evaluate_window_open_state,
+    find_next_schedule_transition,
     integrate_demand_curve_kwh,
+    parse_schedule_blocks,
+    resolve_schedule_temp_at,
     update_window_recovery_state,
 )
 from .models import (
@@ -248,6 +256,7 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
         vol.Optional(CONF_ECO_TEMP, default=DEFAULT_ECO_TEMP): vol.Coerce(float),
         vol.Optional(CONF_AWAY_TEMP, default=DEFAULT_AWAY_TEMP): vol.Coerce(float),
         vol.Optional(CONF_COMFORT_TEMP): vol.Coerce(float),
+        vol.Optional(CONF_SCHEDULE_ENTITY): cv.entity_id,
         vol.Optional(CONF_STAGGER_DELAY, default=DEFAULT_STAGGER_DELAY): cv.time_period,
         vol.Optional(
             CONF_AUTO_CALIBRATE_HEAT_LOSS, default=DEFAULT_AUTO_CALIBRATE_HEAT_LOSS
@@ -500,11 +509,16 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._last_stop_decision_key: str | None = None
         self._cycle_started_from_rest: bool = False
 
-        # Temperature presets
+        # Temperature presets & optional weekly schedule
         self._eco_temp = float(config.get(CONF_ECO_TEMP, DEFAULT_ECO_TEMP))
         self._away_temp = float(config.get(CONF_AWAY_TEMP, DEFAULT_AWAY_TEMP))
         self._comfort_temp = float(config.get(CONF_COMFORT_TEMP, DEFAULT_TARGET_TEMP))
-        self._preset_mode: str = PRESET_COMFORT
+        self._schedule_entity: str | None = config.get(CONF_SCHEDULE_ENTITY) or None
+        self._schedule_blocks: dict[int, list[tuple[int, int, str | None, float | None]]] = {}
+        self._schedule_cache_ts: datetime | None = None
+        self._next_schedule_change: datetime | None = None
+        self._next_schedule_temp: float | None = None
+        self._preset_mode: str = PRESET_AUTO if self._schedule_entity else PRESET_COMFORT
 
         # Live state
         self._cur_temp: float | None = None
@@ -930,8 +944,12 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 except (ValueError, TypeError):
                     pass
             if old_preset := old_attrs.get("preset_mode"):
-                if old_preset in [PRESET_COMFORT, PRESET_ECO, PRESET_AWAY, PRESET_NONE]:
+                if old_preset == PRESET_AUTO and self._schedule_entity:
+                    self._preset_mode = PRESET_AUTO
+                elif old_preset in [PRESET_COMFORT, PRESET_ECO, PRESET_AWAY, PRESET_NONE]:
                     self._preset_mode = old_preset
+                elif not self._schedule_entity and self._preset_mode == PRESET_AUTO:
+                    self._preset_mode = PRESET_COMFORT
             if old_comfort := old_attrs.get("comfort_temp"):
                 try:
                     self._comfort_temp = float(old_comfort)
@@ -1069,20 +1087,39 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
     @property
     def preset_modes(self) -> list[str]:
-        """Return available preset modes."""
+        """Return available preset modes (Auto is exposed only when a schedule is configured)."""
+        if self._schedule_entity:
+            return [PRESET_AUTO, PRESET_COMFORT, PRESET_ECO, PRESET_AWAY]
         return [PRESET_COMFORT, PRESET_ECO, PRESET_AWAY]
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        """Switch active preset mode (Comfort, Eco, Away)."""
+        """Switch active preset mode (Auto, Comfort, Eco, Away)."""
         if preset_mode == self._preset_mode:
             return
 
-        if preset_mode == PRESET_ECO:
-            self._comfort_temp = self._target_temp
+        if preset_mode == PRESET_AUTO:
+            if not self._schedule_entity:
+                _LOGGER.warning("Auto preset requested but no schedule_entity is configured")
+                return
+            self._preset_mode = PRESET_AUTO
+            now_utc = dt_util.utcnow()
+            await self._async_refresh_schedule(now_utc, force=True)
+            if any(self._schedule_blocks.values()):
+                self._target_temp = resolve_schedule_temp_at(
+                    now_utc,
+                    self._schedule_blocks,
+                    self._comfort_temp,
+                    self._eco_temp,
+                    self._away_temp,
+                )
+        elif preset_mode == PRESET_ECO:
+            if self._preset_mode in [PRESET_COMFORT, PRESET_NONE]:
+                self._comfort_temp = self._target_temp
             self._target_temp = self._eco_temp
             self._preset_mode = PRESET_ECO
         elif preset_mode == PRESET_AWAY:
-            self._comfort_temp = self._target_temp
+            if self._preset_mode in [PRESET_COMFORT, PRESET_NONE]:
+                self._comfort_temp = self._target_temp
             self._target_temp = self._away_temp
             self._preset_mode = PRESET_AWAY
         elif preset_mode in [PRESET_COMFORT, PRESET_NONE]:
@@ -1208,12 +1245,19 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             ATTR_EARLIEST_TRANSITION_TIME: (
                 self._earliest_transition_time.isoformat() if self._earliest_transition_time else None
             ),
+            ATTR_SCHEDULE_ENTITY: self._schedule_entity,
+            ATTR_NEXT_SCHEDULE_CHANGE: (
+                self._next_schedule_change.isoformat() if self._next_schedule_change else None
+            ),
+            ATTR_NEXT_SCHEDULE_TEMP: self._next_schedule_temp,
         }
 
     async def async_set_temperature(self, **kwargs) -> None:
-        """Adjust target temperature setpoint."""
+        """Adjust target temperature setpoint (exits Auto preset as a manual override)."""
         if (temp := kwargs.get(ATTR_TEMPERATURE)) is not None:
             self._target_temp = float(temp)
+            if self._preset_mode == PRESET_AUTO:
+                self._preset_mode = PRESET_NONE
             if self._preset_mode in [PRESET_COMFORT, PRESET_NONE]:
                 self._comfort_temp = self._target_temp
             await self._async_control_heating()
@@ -1498,6 +1542,34 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         if self._active_model_capacity_kwh_k is not None:
             return max(MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K, self._active_model_capacity_kwh_k)
         return max(MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K, self._thermal_capacity_kwh_k)
+
+    async def _async_refresh_schedule(self, now_utc: datetime, force: bool = False) -> None:
+        """Fetch and cache weekly schedule blocks via schedule.get_schedule (15-min TTL)."""
+        if not self._schedule_entity or self.hass is None:
+            return
+        if (
+            not force
+            and self._schedule_cache_ts is not None
+            and (now_utc - self._schedule_cache_ts).total_seconds() < WEATHER_FORECAST_CACHE_TTL_SECONDS
+        ):
+            return
+        try:
+            response = await self.hass.services.async_call(
+                "schedule",
+                "get_schedule",
+                {"entity_id": self._schedule_entity},
+                blocking=True,
+                return_response=True,
+            )
+            if isinstance(response, dict) and self._schedule_entity in response:
+                self._schedule_blocks = parse_schedule_blocks(response[self._schedule_entity])
+                self._schedule_cache_ts = now_utc
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning(
+                "Failed to fetch schedule for %s: %s",
+                self._schedule_entity,
+                err,
+            )
 
     async def _async_build_hourly_demand_curve(self, now_utc: datetime) -> tuple[list[float], str]:
         """Build 24h hourly thermal demand curve (kW per hour) using strict 3-tier fallback cascade."""
@@ -1800,8 +1872,38 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._record_outdoor_history(now_utc)
         self._record_slab_energy_pulse(now_utc)
 
-        # 7. Refresh 24h weather forecast curve for trajectory simulation
+        # 7. Refresh 24h weather forecast curve & optional weekly schedule
         _hourly_curve_kw, self._demand_curve_tier = await self._async_build_hourly_demand_curve(now_utc)
+        target_temp_fn = None
+        if self._schedule_entity:
+            await self._async_refresh_schedule(now_utc)
+            if any(self._schedule_blocks.values()):
+                self._next_schedule_change, self._next_schedule_temp = find_next_schedule_transition(
+                    now_utc,
+                    self._schedule_blocks,
+                    self._comfort_temp,
+                    self._eco_temp,
+                    self._away_temp,
+                )
+                if self._preset_mode == PRESET_AUTO:
+                    self._target_temp = resolve_schedule_temp_at(
+                        now_utc,
+                        self._schedule_blocks,
+                        self._comfort_temp,
+                        self._eco_temp,
+                        self._away_temp,
+                    )
+                    blocks_ref = self._schedule_blocks
+                    c_t, e_t, a_t = self._comfort_temp, self._eco_temp, self._away_temp
+
+                    def target_temp_fn(offset_h: float) -> float:
+                        return resolve_schedule_temp_at(
+                            now_utc + timedelta(hours=offset_h),
+                            blocks_ref,
+                            c_t,
+                            e_t,
+                            a_t,
+                        )
 
         # Resolve Off-Peak window boundaries for unified horizon scheduling
         t_hc_end = self._resolve_off_peak_end(now_utc) if off_peak_active else None
@@ -1868,6 +1970,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 predict_trajectory_fn=lambda h, u=0.0, dt=15.0: self._active_model.predict_trajectory(
                     model_obs, h, u, dt
                 ),
+                target_temp_fn=target_temp_fn,
             )
         )
         should_heat = decision.should_heat

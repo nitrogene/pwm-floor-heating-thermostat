@@ -37,7 +37,8 @@
         },
         "data_description": {
           "post_airing_recovery_minutes": "Maximum delay (0 to disable) after window closure during which the thermal observer stays frozen so room air can passively re-equilibrate with walls and slab without triggering an unnecessary peak-hour heating cycle.",
-          "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C)."
+          "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C).",
+          "schedule_entity": "Home Assistant Schedule helper (on = Comfort, off = Eco; optional data.preset / data.temperature supported in YAML). Adds the Auto preset to follow the curve predictively."
         }
       },
       "rc2_params": {
@@ -117,6 +118,7 @@
           "comfort_temp": "Comfort Preset Temperature (°C)",
           "eco_temp": "Eco Preset Temperature (°C)",
           "away_temp": "Away Preset Temperature (°C)",
+          "schedule_entity": "Weekly Schedule Entity (optional, enables Auto preset)",
           "comfort_safety_deficit": "Comfort Safety Deficit Threshold (°C)",
           "rule_b_min_threshold": "Rule B Minimum Anticipation Threshold (°C)",
           "hard_overshoot_margin": "Hard Ambient Overshoot Ceiling Margin (°C)",
@@ -128,7 +130,8 @@
         },
         "data_description": {
           "post_airing_recovery_minutes": "Maximum delay (0 to disable) after window closure during which the thermal observer stays frozen so room air can passively re-equilibrate with walls and slab without triggering an unnecessary peak-hour heating cycle.",
-          "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C)."
+          "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C).",
+          "schedule_entity": "Home Assistant Schedule helper (on = Comfort, off = Eco; optional data.preset / data.temperature supported in YAML). Adds the Auto preset to follow the curve predictively."
         }
       },
       "safeties": {

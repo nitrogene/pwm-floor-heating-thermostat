@@ -38,7 +38,8 @@
         },
         "data_description": {
           "post_airing_recovery_minutes": "Délai maximal (0 pour désactiver) après la fermeture de fenêtre pendant lequel l'observateur reste figé pour laisser l'air se rééquilibrer avec les murs et la dalle sans déclencher de cycle inutile en Heures Pleines.",
-          "post_airing_recovery_tolerance": "Écart maximal par rapport à la température d'avant aération permettant de terminer la phase de stabilisation plus tôt dès que la pièce a récupéré (ex. 0,2 °C)."
+          "post_airing_recovery_tolerance": "Écart maximal par rapport à la température d'avant aération permettant de terminer la phase de stabilisation plus tôt dès que la pièce a récupéré (ex. 0,2 °C).",
+          "schedule_entity": "Helper Planning Home Assistant (on = Confort, off = Éco ; data.preset / data.temperature supportés en YAML). Ajoute le preset Auto pour anticiper la courbe."
         }
       },
       "rc2_params": {
@@ -118,6 +119,7 @@
           "comfort_temp": "Température consigne Confort (°C)",
           "eco_temp": "Température consigne Eco (°C)",
           "away_temp": "Température consigne Absence (°C)",
+          "schedule_entity": "Entité Planning hebdomadaire (optionnel, active le preset Auto)",
           "comfort_safety_deficit": "Seuil de déficit thermique de sécurité confort (°C)",
           "rule_b_min_threshold": "Seuil plancher d'anticipation Règle B (°C)",
           "hard_overshoot_margin": "Marge d'overshoot inconditionnel plafond (°C)",
@@ -129,7 +131,8 @@
         },
         "data_description": {
           "post_airing_recovery_minutes": "Délai maximal (0 pour désactiver) après la fermeture de fenêtre pendant lequel l'observateur reste figé pour laisser l'air se rééquilibrer avec les murs et la dalle sans déclencher de cycle inutile en Heures Pleines.",
-          "post_airing_recovery_tolerance": "Écart maximal par rapport à la température d'avant aération permettant de terminer la phase de stabilisation plus tôt dès que la pièce a récupéré (ex. 0,2 °C)."
+          "post_airing_recovery_tolerance": "Écart maximal par rapport à la température d'avant aération permettant de terminer la phase de stabilisation plus tôt dès que la pièce a récupéré (ex. 0,2 °C).",
+          "schedule_entity": "Helper Planning Home Assistant (on = Confort, off = Éco ; data.preset / data.temperature supportés en YAML). Ajoute le preset Auto pour anticiper la courbe."
         }
       },
       "safeties": {

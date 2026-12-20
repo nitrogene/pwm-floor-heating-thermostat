@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.12.0] - 2026-12-20
+
+### Added
+- **Optional Weekly Schedule & Predictive `auto` Preset (`config_flow.py`, `environment.py`, `climate.py`, `strategy.py`, `translations/`)**:
+  - Added optional `schedule_entity` (Home Assistant `schedule` domain) in *OptionsFlow → Strategy & Consignes* and YAML schema.
+  - Parses `schedule.get_schedule` blocks (`on` = `comfort_temp`, `off` = `eco_temp`, plus optional YAML `data.preset` / `data.temperature`) with a 15-minute cache and exposes `schedule_entity`, `next_schedule_change`, and `next_schedule_temp` attributes.
+  - Dynamically exposes preset `auto` only when `schedule_entity` is configured (`["auto", "comfort", "eco", "away"]`); falls back to `comfort` if removed.
+  - Selecting `comfort`, `eco`, `away`, or adjusting the dial manually overrides the schedule without overwriting `comfort_temp`; selecting `auto` resumes immediately.
+  - Added `target_temp_fn(offset_h)` to `StrategyContext` so both Off-Peak and Peak trajectory decisions anticipate upcoming Eco ↔ Comfort transitions.
+- **Unit Tests (`tests/test_schedule.py`)**: Added coverage for schedule parsing, next-transition lookup, dynamic `auto` preset behavior, overrides, and predictive transitions.
+
+### Fixed
+- **Preserve `derivative_smooth` on State Restore (`models/rc_2node.py`)**: Avoided running open-loop reset during startup state restoration (`room_temp=None, outdoor_temp=None`), preventing transient `residual_power_w` jumps on reload.
+
+---
+
 ## [0.11.0] - 2026-12-20
 
 ### Added

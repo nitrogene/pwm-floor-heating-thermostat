@@ -53,6 +53,7 @@ from .const import (
     CONF_RC2_K_EXT,
     CONF_RC2_P_CHAUFFE,
     CONF_RULE_B_MIN_THRESHOLD,
+    CONF_SCHEDULE_ENTITY,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
     CONF_SHADOW_MODELS,
     CONF_TARGET_SENSOR,
@@ -871,6 +872,12 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                         unit_of_measurement="°C",
                         mode=selector.NumberSelectorMode.BOX,
                     )
+                ),
+                vol.Optional(
+                    CONF_SCHEDULE_ENTITY,
+                    description={"suggested_value": curr.get(CONF_SCHEDULE_ENTITY)},
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="schedule")
                 ),
                 vol.Required(
                     CONF_AWAY_TEMP,

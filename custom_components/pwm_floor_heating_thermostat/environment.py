@@ -201,3 +201,126 @@ def update_window_recovery_state(
         "filtered_temp": new_filtered,
         "update_observer_ts": update_obs_ts,
     }
+
+
+_WEEKDAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _parse_hhmm_minutes(raw: Any) -> int | None:
+    """Parse 'HH:MM' or 'HH:MM:SS' into minutes from midnight (0..1440)."""
+    if not isinstance(raw, str):
+        return None
+    parts = raw.strip().split(":")
+    if len(parts) < 2:
+        return None
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+    except ValueError:
+        return None
+    if hour == 24 and minute == 0:
+        return 1440
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour * 60 + minute
+
+
+def parse_schedule_blocks(
+    schedule_data: dict[str, Any] | None,
+) -> dict[int, list[tuple[int, int, str | None, float | None]]]:
+    """Parse Home Assistant schedule.get_schedule payload into weekday blocks.
+
+    Each block tuple is (start_min, end_min, optional_preset, optional_temp).
+    """
+    parsed: dict[int, list[tuple[int, int, str | None, float | None]]] = {
+        idx: [] for idx in range(7)
+    }
+    if not isinstance(schedule_data, dict):
+        return parsed
+
+    for day_idx, day_name in enumerate(_WEEKDAY_NAMES):
+        entries = schedule_data.get(day_name)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            start_min = _parse_hhmm_minutes(entry.get("from"))
+            end_min = _parse_hhmm_minutes(entry.get("to"))
+            if start_min is None or end_min is None or end_min <= start_min:
+                continue
+            data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+            raw_preset = data.get("preset")
+            preset = str(raw_preset).strip().lower() if raw_preset is not None else None
+            temp: float | None = None
+            if data.get("temperature") is not None:
+                try:
+                    temp = float(data["temperature"])
+                except (TypeError, ValueError):
+                    temp = None
+            parsed[day_idx].append((start_min, end_min, preset, temp))
+        parsed[day_idx].sort(key=lambda b: b[0])
+    return parsed
+
+
+def resolve_schedule_temp_at(
+    ts_utc: datetime,
+    blocks: dict[int, list[tuple[int, int, str | None, float | None]]],
+    comfort_temp: float,
+    eco_temp: float,
+    away_temp: float,
+) -> float:
+    """Resolve target temperature from parsed schedule blocks at a UTC timestamp."""
+    ts_local = ts_utc.astimezone()
+    day_idx = ts_local.weekday()
+    minute_of_day = ts_local.hour * 60 + ts_local.minute
+
+    for start_min, end_min, preset, temp in blocks.get(day_idx, ()):
+        if start_min <= minute_of_day < end_min:
+            if temp is not None:
+                return temp
+            if preset == "away":
+                return away_temp
+            if preset == "eco":
+                return eco_temp
+            return comfort_temp
+    return eco_temp
+
+
+def find_next_schedule_transition(
+    now_utc: datetime,
+    blocks: dict[int, list[tuple[int, int, str | None, float | None]]],
+    comfort_temp: float,
+    eco_temp: float,
+    away_temp: float,
+    horizon_days: int = 7,
+) -> tuple[datetime | None, float | None]:
+    """Find the next target temperature transition within horizon_days."""
+    if not any(blocks.values()):
+        return None, None
+
+    current_temp = resolve_schedule_temp_at(now_utc, blocks, comfort_temp, eco_temp, away_temp)
+    base_local = now_utc.astimezone().replace(second=0, microsecond=0)
+    # Candidate timestamps are only block boundaries (from / to) across the next horizon_days
+    candidates: list[datetime] = []
+    for day_offset in range(horizon_days + 1):
+        day_date = (base_local + timedelta(days=day_offset)).date()
+        day_idx = day_date.weekday()
+        for start_min, end_min, _preset, _temp in blocks.get(day_idx, ()):
+            for m in (start_min, end_min):
+                cand_local = base_local.replace(
+                    year=day_date.year,
+                    month=day_date.month,
+                    day=day_date.day,
+                    hour=0,
+                    minute=0,
+                ) + timedelta(minutes=m)
+                if cand_local > base_local:
+                    candidates.append(cand_local)
+
+    for cand_local in sorted(set(candidates)):
+        cand_utc = cand_local.astimezone(now_utc.tzinfo)
+        next_temp = resolve_schedule_temp_at(cand_utc, blocks, comfort_temp, eco_temp, away_temp)
+        if next_temp != current_temp:
+            return cand_utc, next_temp
+    return None, None

@@ -69,6 +69,7 @@ class StrategyContext:
     thermal_runaway_start_time: datetime | None
     slab_temp_est: float | None = None
     predict_trajectory_fn: Callable[[float, list[float] | float, float], list[float]] | None = None
+    target_temp_fn: Callable[[float], float] | None = None
     window_recovery_until: datetime | None = None
     pre_airing_temp: float | None = None
 
@@ -89,11 +90,12 @@ def _plan_off_peak_start(
     now_utc: datetime,
     t_hc_end: datetime,
     target_temp: float,
-    hc_ceiling: float,
+    off_peak_comfort_margin: float,
     rule_b_threshold: float,
     effective_dead_time: float,
     min_cycle_duration: timedelta,
     predict_trajectory_fn: Callable[[float, list[float] | float, float], list[float]],
+    target_temp_fn: Callable[[float], float] | None = None,
 ) -> tuple[bool, datetime | None, float]:
     """Find the latest off-peak start time that reaches hc_ceiling without dipping too low.
 
@@ -105,14 +107,22 @@ def _plan_off_peak_start(
     dt_h = dt_min / 60.0
     n_steps = max(1, int(round(sim_h / dt_h)))
 
+    def _tgt(offset_h: float) -> float:
+        return target_temp_fn(offset_h) if target_temp_fn is not None else target_temp
+
+    hc_ceiling_end = _tgt(sim_h) + off_peak_comfort_margin
+
     # Check free coast over at least 1.5 * dead_time so heat already in transit in the slab is seen
     free_horizon_h = max(sim_h, min(12.0, effective_dead_time * 1.5))
     traj_free_ext = predict_trajectory_fn(free_horizon_h, 0.0, dt_min)
     traj_free = traj_free_ext[:n_steps] if traj_free_ext else []
     if (
         traj_free_ext
-        and min(traj_free_ext) >= (target_temp - rule_b_threshold)
-        and max(traj_free_ext) >= hc_ceiling
+        and all(
+            v >= (_tgt((i + 1) * dt_h) - rule_b_threshold)
+            for i, v in enumerate(traj_free_ext)
+        )
+        and max(traj_free_ext) >= hc_ceiling_end
     ):
         return True, None, 0.0
 
@@ -120,8 +130,11 @@ def _plan_off_peak_start(
     if n_steps <= min_steps:
         return False, now_utc, sim_h
 
-    # If free coast dips far below comfort before the end of HC, start now
-    if traj_free and min(traj_free) < (target_temp - max(rule_b_threshold, 0.8)):
+    # If free coast dips far below scheduled comfort before the end of HC, start now
+    if traj_free and any(
+        v < (_tgt((i + 1) * dt_h) - max(rule_b_threshold, 0.8))
+        for i, v in enumerate(traj_free)
+    ):
         return False, now_utc, sim_h
 
     # Find smallest trailing run length k (in 15-min steps) reaching hc_ceiling at HC end
@@ -132,7 +145,11 @@ def _plan_off_peak_start(
         mid = (lo + hi) // 2
         u_prof = [0.0] * (n_steps - mid) + [1.0] * mid
         traj = predict_trajectory_fn(sim_h, u_prof, dt_min)
-        if traj and traj[-1] >= hc_ceiling and min(traj) >= (target_temp - rule_b_threshold):
+        if (
+            traj
+            and traj[-1] >= hc_ceiling_end
+            and all(v >= (_tgt((i + 1) * dt_h) - rule_b_threshold) for i, v in enumerate(traj))
+        ):
             best_k = mid
             hi = mid - 1
         else:
@@ -162,7 +179,12 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
         decision_set_this_tick = False
         error = ctx.target_temp - ctx.cur_temp
         proj_val = ctx.projected_temp if ctx.projected_temp is not None else ctx.cur_temp
-        projected_error = ctx.target_temp - proj_val
+        target_ahead = (
+            ctx.target_temp_fn(ctx.effective_dead_time)
+            if ctx.target_temp_fn is not None
+            else ctx.target_temp
+        )
+        projected_error = target_ahead - proj_val
         is_running = ctx.fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
 
         # Rule 0: Emergency comfort deficit bypass (suspended during post-airing passive rebound)
@@ -205,11 +227,12 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                     now_utc=now_utc,
                     t_hc_end=ctx.t_hc_end,
                     target_temp=ctx.target_temp,
-                    hc_ceiling=hc_ceiling,
+                    off_peak_comfort_margin=ctx.off_peak_comfort_margin,
                     rule_b_threshold=rule_b_threshold,
                     effective_dead_time=ctx.effective_dead_time,
                     min_cycle_duration=ctx.min_cycle_duration,
                     predict_trajectory_fn=ctx.predict_trajectory_fn,
+                    target_temp_fn=ctx.target_temp_fn,
                 )
                 if free_ok and error <= ctx.rule_b_min_threshold:
                     should_heat = False
@@ -259,17 +282,30 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
             mpc_drop = False
             mpc_overshoot_risk = False
             min_traj_free: float | None = None
+            max_free_deficit: float | None = None
             if (
                 ctx.predict_trajectory_fn is not None
                 and not ctx.in_recovery
-                and error >= 0.0
+                and (error >= 0.0 or ctx.target_temp_fn is not None)
                 and ctx.hours_until_next_hc > 0.5
             ):
                 sim_h = min(ctx.hours_until_next_hc, max(ctx.effective_dead_time * 1.5, 3.0))
                 traj_free = ctx.predict_trajectory_fn(sim_h, 0.0, 15.0)
                 if traj_free:
                     min_traj_free = min(traj_free)
-                    mpc_drop = (ctx.target_temp - min_traj_free) > rule_b_threshold
+                    deficits = [
+                        (
+                            (
+                                ctx.target_temp_fn((i + 1) * 0.25)
+                                if ctx.target_temp_fn is not None
+                                else ctx.target_temp
+                            )
+                            - v
+                        )
+                        for i, v in enumerate(traj_free)
+                    ]
+                    max_free_deficit = max(deficits)
+                    mpc_drop = max_free_deficit > rule_b_threshold
                     if projected_error > rule_b_threshold or mpc_drop or is_running:
                         min_steps = max(1, int(round(ctx.min_cycle_duration.total_seconds() / 900.0)))
                         pulse_h = min(sim_h, max(ctx.effective_dead_time + 1.5, min_steps * 0.25))
@@ -277,8 +313,17 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                         u_prof = [1.0] * min_steps + [0.0] * max(0, n_tot - min_steps)
                         traj_pulse = ctx.predict_trajectory_fn(pulse_h, u_prof, 15.0)
                         if traj_pulse and ctx.hard_overshoot_margin > 0:
-                            mpc_overshoot_risk = max(traj_pulse) >= (
-                                ctx.target_temp + ctx.hard_overshoot_margin
+                            mpc_overshoot_risk = any(
+                                v
+                                >= (
+                                    (
+                                        ctx.target_temp_fn((i + 1) * 0.25)
+                                        if ctx.target_temp_fn is not None
+                                        else ctx.target_temp
+                                    )
+                                    + ctx.hard_overshoot_margin
+                                )
+                                for i, v in enumerate(traj_pulse)
                             )
 
             trajectory_drop = (
@@ -292,7 +337,7 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 near_hc = ctx.hours_until_next_hc <= max(0.5, ctx.effective_dead_time * 0.5)
                 keep_running = is_running and (
                     projected_error > 0.0
-                    or (min_traj_free is not None and min_traj_free < ctx.target_temp)
+                    or (max_free_deficit is not None and max_free_deficit > 0.0)
                 )
                 need_start = (
                     (projected_error > rule_b_threshold)

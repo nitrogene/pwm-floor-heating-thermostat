@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-INTEGRATION_VERSION = "0.11.0"
+INTEGRATION_VERSION = "0.12.0"
 
 
 def get_integration_version() -> str:
@@ -74,6 +74,12 @@ ATTR_OFF_PEAK_COMFORT_MARGIN = "off_peak_comfort_margin"
 MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K = 0.5  # Minimum effective room+slab thermal capacity (kWh/K)
 
 # Open window / ventilation detection
+CONF_SCHEDULE_ENTITY = "schedule_entity"
+PRESET_AUTO = "auto"
+ATTR_SCHEDULE_ENTITY = "schedule_entity"
+ATTR_NEXT_SCHEDULE_CHANGE = "next_schedule_change"
+ATTR_NEXT_SCHEDULE_TEMP = "next_schedule_temp"
+
 CONF_WINDOW_DETECTION = "window_detection"
 CONF_WINDOW_DETECTION_SENSOR = "window_detection_sensor"
 CONF_WINDOW_SENSOR = "window_sensor"
