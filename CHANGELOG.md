@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.12.2] - 2026-12-24
+
+### Fixed
+- **Schedule End-of-Day Boundary (`environment.py`)**: Normalized `23:59[:59]` block ends (`1439` min) to `1440` min in `parse_schedule_blocks`, eliminating the phantom 1-minute drop to `eco_temp` at `23:59` on schedules that stay active across midnight.
+- **Overshoot Cutoff Alignment & Hysteresis (`strategy.py`)**:
+  - Aligned Rule C (`overshoot_cutoff`) with `max(target_temp, target_ahead)` so preheating cycles anticipating a higher scheduled setpoint are not prematurely cut against the lower current Eco setpoint.
+  - Added a `0.3°C` re-arm hysteresis band on Rule C (`-0.6°C` cutoff, held off while `cutoff_error < -0.3°C`, bypassed on emergency deficit).
+- **Off-Peak End-of-Charge Rebound Guard (`strategy.py`)**: Prevented short off-peak restarts (`needed_h < 0.75h`) right after `energy_balance_satisfied` while room temperature remains above `target - rule_b_min_threshold`.
+
+---
+
 ## [0.12.1] - 2026-12-20
 
 ### Fixed
