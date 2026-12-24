@@ -234,3 +234,167 @@ def test_strategy_anticipates_scheduled_eco_to_comfort_and_skips_comfort_to_eco(
     )
     assert dec_skip.should_heat is False
     assert dec_skip.decision_key == DECISION_ENERGY_BALANCE_SATISFIED
+
+
+def test_parse_schedule_normalizes_2359_to_midnight():
+    """Verify 23:59:00 / 23:59:59 end-of-day blocks do not leave a 1-minute eco gap."""
+    from datetime import time
+
+    payload = {
+        "monday": [{"from": "00:00:00", "to": "23:59:00"}],
+        "tuesday": [{"from": time(0, 0), "to": time(23, 59, 59)}],
+    }
+    blocks = parse_schedule_blocks(payload)
+    assert blocks[0] == [(0, 1440, None, None)]
+    assert blocks[1] == [(0, 1440, None, None)]
+
+    local_tz = datetime.now().astimezone().tzinfo
+    mon_2359 = datetime(2026, 12, 21, 23, 59, tzinfo=local_tz).astimezone(UTC)
+    assert resolve_schedule_temp_at(mon_2359, blocks, 19.0, 18.0, 15.0) == 19.0
+
+    next_ts, next_temp = find_next_schedule_transition(mon_2359, blocks, 19.0, 18.0, 15.0)
+    assert next_ts is not None
+    assert next_ts.astimezone(local_tz).weekday() == 2  # Wednesday 00:00 (after Tuesday ends)
+    assert next_ts.astimezone(local_tz).hour == 0
+    assert next_ts.astimezone(local_tz).minute == 0
+    assert next_temp == 18.0
+
+
+def test_rule_c_aligns_with_upcoming_target_during_preheat():
+    """Verify Rule C does not cut a preheat cycle against the lower current Eco setpoint."""
+    from custom_components.pwm_floor_heating_thermostat.const import (
+        DECISION_OVERSHOOT_CUTOFF,
+        FSM_RUNNING_NORMAL,
+    )
+
+    now = datetime(2026, 12, 23, 18, 30, 0, tzinfo=UTC)
+    dec = evaluate_heating_strategy(
+        StrategyContext(
+            now_utc=now,
+            cur_temp=18.7,
+            target_temp=18.0,
+            projected_temp=18.33,
+            derivative_smooth=-0.10,
+            model_error_rms=0.22,
+            effective_dead_time=2.0,
+            outdoor_ref=1.5,
+            off_peak_active=False,
+            t_hc_end=None,
+            hours_until_next_hc=3.0,
+            fsm_state=FSM_RUNNING_NORMAL,
+            cycle_start_time=now - timedelta(minutes=30),
+            last_stop_time=None,
+            last_stop_decision_key=None,
+            min_cycle_duration=timedelta(minutes=30),
+            min_off_duration=timedelta(minutes=15),
+            peak_max_run_duration=timedelta(minutes=90),
+            max_continuous_run_minutes=120,
+            off_peak_comfort_margin=0.3,
+            outdoor_precharge_max_temp=12.0,
+            comfort_safety_deficit=0.8,
+            rule_b_min_threshold=0.25,
+            hard_overshoot_margin=1.0,
+            sensor_stale=False,
+            cur_temp_ts=now,
+            sensor_stale_timeout_minutes=0,
+            window_open=False,
+            in_recovery=False,
+            stagger_remaining_sec=0,
+            thermal_runaway_derivative=1.5,
+            thermal_runaway_start_time=None,
+            target_temp_fn=lambda h: 19.0 if h >= 1.5 else 18.0,
+            predict_trajectory_fn=lambda h, u=0.0, dt=15.0: [18.3] * 12,
+        )
+    )
+    assert dec.should_heat is True
+    assert dec.decision_key != DECISION_OVERSHOOT_CUTOFF
+
+
+def test_rule_c_hysteresis_holds_cutoff_until_rearm_band():
+    """Verify Rule C keeps heating off between -0.6°C cutoff and -0.3°C re-arm threshold."""
+    from custom_components.pwm_floor_heating_thermostat.const import DECISION_OVERSHOOT_CUTOFF
+
+    now = datetime(2026, 12, 23, 18, 45, 0, tzinfo=UTC)
+    dec = evaluate_heating_strategy(
+        StrategyContext(
+            now_utc=now,
+            cur_temp=18.5,
+            target_temp=18.0,
+            projected_temp=18.2,
+            derivative_smooth=-0.05,
+            model_error_rms=0.10,
+            effective_dead_time=2.0,
+            outdoor_ref=2.0,
+            off_peak_active=False,
+            t_hc_end=None,
+            hours_until_next_hc=3.0,
+            fsm_state=FSM_IDLE,
+            cycle_start_time=None,
+            last_stop_time=now - timedelta(minutes=15),
+            last_stop_decision_key=DECISION_OVERSHOOT_CUTOFF,
+            min_cycle_duration=timedelta(minutes=30),
+            min_off_duration=timedelta(minutes=15),
+            peak_max_run_duration=timedelta(minutes=90),
+            max_continuous_run_minutes=120,
+            off_peak_comfort_margin=0.3,
+            outdoor_precharge_max_temp=12.0,
+            comfort_safety_deficit=0.8,
+            rule_b_min_threshold=0.25,
+            hard_overshoot_margin=1.0,
+            sensor_stale=False,
+            cur_temp_ts=now,
+            sensor_stale_timeout_minutes=0,
+            window_open=False,
+            in_recovery=False,
+            stagger_remaining_sec=0,
+            thermal_runaway_derivative=1.5,
+            thermal_runaway_start_time=None,
+        )
+    )
+    assert dec.should_heat is False
+    assert dec.decision_key == DECISION_OVERSHOOT_CUTOFF
+
+
+def test_off_peak_tail_rebound_guard():
+    """Verify off-peak charge does not restart for <45 min right after being satisfied."""
+    now = datetime(2026, 12, 24, 4, 31, 0, tzinfo=UTC)
+    t_hc_end = datetime(2026, 12, 24, 5, 6, 0, tzinfo=UTC)  # 35 min left
+    dec = evaluate_heating_strategy(
+        StrategyContext(
+            now_utc=now,
+            cur_temp=19.2,
+            target_temp=19.0,
+            projected_temp=19.2,
+            derivative_smooth=0.0,
+            model_error_rms=0.15,
+            effective_dead_time=2.0,
+            outdoor_ref=3.0,
+            off_peak_active=True,
+            t_hc_end=t_hc_end,
+            hours_until_next_hc=0.0,
+            fsm_state=FSM_IDLE,
+            cycle_start_time=None,
+            last_stop_time=now - timedelta(minutes=15),
+            last_stop_decision_key=DECISION_ENERGY_BALANCE_SATISFIED,
+            min_cycle_duration=timedelta(minutes=30),
+            min_off_duration=timedelta(minutes=15),
+            peak_max_run_duration=timedelta(minutes=90),
+            max_continuous_run_minutes=120,
+            off_peak_comfort_margin=0.3,
+            outdoor_precharge_max_temp=12.0,
+            comfort_safety_deficit=0.8,
+            rule_b_min_threshold=0.25,
+            hard_overshoot_margin=1.0,
+            sensor_stale=False,
+            cur_temp_ts=now,
+            sensor_stale_timeout_minutes=0,
+            window_open=False,
+            in_recovery=False,
+            stagger_remaining_sec=0,
+            thermal_runaway_derivative=1.5,
+            thermal_runaway_start_time=None,
+            predict_trajectory_fn=lambda h, u=0.0, dt=15.0: [19.2] * max(1, int(round(h / (dt / 60.0)))),
+        )
+    )
+    assert dec.should_heat is False
+    assert dec.decision_key == DECISION_ENERGY_BALANCE_SATISFIED

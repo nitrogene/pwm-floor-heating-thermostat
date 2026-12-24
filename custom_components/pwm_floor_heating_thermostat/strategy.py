@@ -234,7 +234,13 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                     predict_trajectory_fn=ctx.predict_trajectory_fn,
                     target_temp_fn=ctx.target_temp_fn,
                 )
-                if free_ok and error <= ctx.rule_b_min_threshold:
+                hc_tail_rebound = (
+                    not is_running
+                    and ctx.last_stop_decision_key == DECISION_ENERGY_BALANCE_SATISFIED
+                    and needed_h < 0.75
+                    and error <= ctx.rule_b_min_threshold
+                )
+                if (free_ok and error <= ctx.rule_b_min_threshold) or hc_tail_rebound:
                     should_heat = False
                     decision_key = DECISION_ENERGY_BALANCE_SATISFIED
                     decision_reason = (
@@ -378,13 +384,25 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                             f"threshold: {rule_b_threshold}°C)"
                         )
 
-        # Rule C: Surface and ambient overshoot protection
-        if error < -0.6 or (projected_error < -0.8 and ctx.cur_temp >= ctx.target_temp):
+        # Rule C: Surface and ambient overshoot protection (aligned with upcoming target + hysteresis)
+        effective_cutoff_target = max(ctx.target_temp, target_ahead)
+        cutoff_error = effective_cutoff_target - ctx.cur_temp
+        overshoot_rearm_hold = (
+            not is_running
+            and ctx.last_stop_decision_key == DECISION_OVERSHOOT_CUTOFF
+            and cutoff_error < -0.3
+            and not (error >= EMERGENCY_COMFORT_DEFICIT_OVERRIDE and not ctx.in_recovery)
+        )
+        if (
+            cutoff_error < -0.6
+            or (projected_error < -0.8 and ctx.cur_temp >= effective_cutoff_target)
+            or overshoot_rearm_hold
+        ):
             should_heat = False
             decision_key = DECISION_OVERSHOOT_CUTOFF
             decision_reason = (
                 f"Overshoot prevention cutoff: curr {ctx.cur_temp}°C, "
-                f"projected {round(proj_val, 2)}°C (target: {ctx.target_temp}°C)"
+                f"projected {round(proj_val, 2)}°C (target: {effective_cutoff_target}°C)"
             )
         elif not should_heat and not decision_set_this_tick:
             if ctx.in_recovery:

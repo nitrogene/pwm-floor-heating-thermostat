@@ -251,7 +251,7 @@ def parse_schedule_blocks(
             end_min = _parse_hhmm_minutes(entry.get("to"))
             if start_min is None or end_min is None:
                 continue
-            if end_min == 0 and start_min > 0:
+            if (end_min == 0 and start_min > 0) or end_min == 1439:
                 end_min = 1440
             if end_min <= start_min:
                 continue
