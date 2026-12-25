@@ -6,6 +6,9 @@
 
 A predictive, thermodynamic underfloor heating thermostat for Home Assistant, engineered specifically for high thermal inertia heavy slabs (*chape liquide / dalle béton*) and on/off (TOR / *Tout-Ou-Rien*) heating devices: geothermal heat pumps, hydronic manifolds with electrothermal wax actuators, and pellet boilers.
 
+> [!NOTE]
+> **Project status:** The current controller uses physical thermal models (`rc_2node` and `gamma_1d`), trajectory-based HC/HP scheduling, built-in Auto-Tune calibration, and a compressor safety FSM with persistent fault latching. The residual machine-learning and global multi-zone MPC items in the [Roadmap](#roadmap) are **future development goals**, not features of the current release.
+
 ---
 
 ## Targeted Heating Systems & Architectures
@@ -113,7 +116,8 @@ All time-stamped model state is persisted in Home Assistant's `Store` (`.storage
 | `heat_loss_measured_wk` | W/K | Empirically measured heat loss $H$ (Mode A 24h energy balance) |
 | `fsm_state` | enum | Compressor state (`idle`, `running_min_lock`, `running_normal`, `waiting_min_off`) |
 | `next_transition_time` | timestamp | Predicted next turn-on or turn-off timestamp |
-| `decision` | enum | Translated decision reason (`off_peak_precharge`, `off_peak_deferred`, `energy_balance_satisfied`, `anticipated_drop`, `post_airing_recovery`, etc.) |
+| `decision` | enum | Translated decision reason (`off_peak_precharge`, `off_peak_deferred`, `energy_balance_satisfied`, `anticipated_drop`, `post_airing_recovery`, `thermal_runaway`, `actuator_fault`, etc.) |
+| `fault_latched` | attribute | Active latched safety fault (`thermal_runaway` or `actuator_fault`), blocking restarts until manually acknowledged via **`OFF` → `HEAT`** |
 
 #### Migration Notes
 * **`v0.10.x` → `v0.11.0`:** Diagnostic sensors and attributes `forecast_energy_need_24h_kwh`, `slab_energy_in_transit_kwh`, and `planned_heating_hours` have been removed. Remove those rows from Lovelace dashboards if present. No ConfigFlow or YAML reconfiguration is required.
@@ -129,10 +133,11 @@ All time-stamped model state is persisted in Home Assistant's `Store` (`.storage
   - **Measured $U \cdot A$ (Mode A)**: Empirically estimated from unheated night decay slopes.
   - **Effective $H_{\text{eff}}$**: Injected into the daily energy quota equation. Automatically shifts from a $\pm 20\%$ safety clamp (initial ramp-up $3 \le N < N_{\text{confidence}}$) to **direct unconstrained application** ($N \ge N_{\text{confidence}}$, configurable default: 10 samples), letting real-world physics prevail.
 - ⏱️ **Predictive Dead-Time Anticipation**: Projects the slab's internal thermal wave to prevent cold morning drops without overshooting.
-- 🛡️ **Danfoss Compressor Safety Guard**: Built-in, non-bypassable FSM:
-  - Minimum ON cycle: 30 minutes (ensures complete oil return).
-  - Minimum OFF cycle: 15 minutes (ensures refrigerant pressure equalization).
-  - Daily cycle budget limit (e.g. maximum 6 cycles/day).
+- 🛡️ **Compressor Safety Guard & Persistent Fault Latch**: Built-in, non-bypassable FSM:
+  - Configurable minimum ON duration (e.g. 30 minutes for oil return), minimum OFF duration (e.g. 15 minutes for pressure equalization), and daily cycle budget (e.g. 6 cycles/day) — always verify against your compressor manufacturer's documentation.
+  - External or early relay cutoffs always enforce `waiting_min_off` without rolling back the cycle count, and latch `actuator_fault` after 3 consecutive early cutoffs.
+  - Severe faults (`thermal_runaway`, `actuator_fault`) are persisted across restarts and require manual acknowledgement (**switch thermostat `OFF`, then back to `HEAT`**) before heating can resume.
+  - Disabling or removing the integration turns off an active relay to prevent leaving the heater stuck ON, while options reloads and Home Assistant restarts preserve running cycles to honor minimum runtime locks.
 - ⚡ **Dynamic Off-Peak (*Heures Creuses*) Scheduling**: Prioritizes running long charging cycles when electricity is cheapest (Linky TIC / dynamic sensor integration).
 - 👻 **Shadow Mode / Digital Twin (Dry-Run)**: Run in parallel with an existing legacy thermostat without actuating physical relays to compare theoretical decisions against real curves before live switchover.
 - 🔍 **AI Auto-Tuning & Telemetry**: Exposes model error e_model, trajectory projections, energy quota, passive cooling rates, and FSM diagnostics for automated calibration via AI agents or analytics.
@@ -327,6 +332,42 @@ Sample sanitized export preview:
 If you find a bug or have a feature request:
 - Open an issue on GitHub: [Submit an Issue](https://github.com/nitrogene/pwm-floor-heating-thermostat/issues/new/choose).
 - Use the **Bug Report** template and attach your sanitized `diagnostics.json` along with relevant debug log extracts.
+
+---
+
+## Development & Testing
+
+Contributions and reproducible bug reports are welcome. Run the lint and test suite locally before submitting changes:
+
+```bash
+ruff check custom_components/ tests/
+pytest -q
+```
+
+Passing unit tests do not replace commissioning and validation in **dry-run / shadow mode** on the actual heating installation.
+
+---
+
+## Roadmap
+
+The items below describe **planned directions** rather than features of the current release. The physical thermal model and hardware safety FSM will remain the baseline and fallback layer.
+
+1. **Out-of-Sample Calibration Validation:** Chronological train/validation splits for Auto-Tune, reporting out-of-sample RMSE and model confidence.
+2. **Bounded Adaptive Residual Learning:** Lightweight model (e.g., scikit-learn / LightGBM) learning systematic residuals (solar gains, occupancy patterns) on top of the physical RC model, automatically bounded and disabled when inputs are degraded.
+3. **Global Multi-Zone Coordination:** Coordinated demand estimation, compressor start scheduling, and zone prioritization across shared heat-pump equipment.
+4. **Finite-Horizon MPC & Staged Rollout:** Cost-based optimization (comfort, tariff, switching wear) under hard equipment constraints, validated through *offline replay → shadow mode → supervised activation*.
+
+---
+
+## Safety Notes & Hardware Watchdog
+
+> [!CAUTION]
+> This integration can influence mains-voltage equipment and fixed-speed compressors. **Software protection alone is never a substitute for hardware safety.**
+
+- **Verify equipment limits:** Example values (`30 min` min ON, `15 min` min OFF, `6 cycles/day`) are illustrative, not universal specifications. Always verify timings and start limits against your exact compressor and heat-pump manufacturer's documentation.
+- **Preserve factory protections:** Never bypass factory electrical, refrigerant, high/low-pressure, or thermal safety controls. Have wiring, contactors, and protection devices designed and checked by a qualified professional.
+- **Configure a hardware auto-off watchdog:** If Home Assistant crashes, loses power, or disconnects from the network while heating, software cannot turn the relay off. Configure an independent hardware auto-off timer on the relay itself (e.g. Shelly / Zigbee relay auto-off slightly above `max_continuous_run_minutes`) as defense-in-depth.
+- **Commission in dry-run mode first:** Validate trajectories, schedules, and off-peak windows with `dry_run: true` before connecting physical actuator control.
 
 ---
 

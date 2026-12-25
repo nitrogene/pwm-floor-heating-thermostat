@@ -238,8 +238,30 @@ coord_mod.CoordinatorEntity = MockCoordinatorEntity
 import homeassistant.const as ha_const  # noqa: E402
 import homeassistant.util.dt as dt_mock  # noqa: E402
 
+dt_mock.DEFAULT_TIME_ZONE = UTC
+
+
+def _mock_set_default_time_zone(tz):
+    dt_mock.DEFAULT_TIME_ZONE = tz
+
+
+def _mock_as_local(dattim: datetime) -> datetime:
+    if dattim.tzinfo is None:
+        return dattim.replace(tzinfo=dt_mock.DEFAULT_TIME_ZONE)
+    return dattim.astimezone(dt_mock.DEFAULT_TIME_ZONE)
+
+
+def _mock_as_utc(dattim: datetime) -> datetime:
+    if dattim.tzinfo is None:
+        dattim = dattim.replace(tzinfo=dt_mock.DEFAULT_TIME_ZONE)
+    return dattim.astimezone(UTC)
+
+
+dt_mock.set_default_time_zone = _mock_set_default_time_zone
+dt_mock.as_local = _mock_as_local
+dt_mock.as_utc = _mock_as_utc
 dt_mock.utcnow.side_effect = lambda: datetime.now(UTC)
-dt_mock.now.side_effect = lambda: datetime.now(UTC)
+dt_mock.now.side_effect = lambda tz=None: datetime.now(tz or dt_mock.DEFAULT_TIME_ZONE)
 dt_mock.parse_datetime.side_effect = lambda s: datetime.fromisoformat(s) if isinstance(s, str) else s
 
 ha_const.Platform = MagicMock()

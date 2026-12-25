@@ -277,7 +277,9 @@ def resolve_schedule_temp_at(
     away_temp: float,
 ) -> float:
     """Resolve target temperature from parsed schedule blocks at a UTC timestamp."""
-    ts_local = ts_utc.astimezone()
+    from homeassistant.util import dt as dt_util
+
+    ts_local = dt_util.as_local(ts_utc)
     day_idx = ts_local.weekday()
     minute_of_day = ts_local.hour * 60 + ts_local.minute
 
@@ -302,30 +304,43 @@ def find_next_schedule_transition(
     horizon_days: int = 7,
 ) -> tuple[datetime | None, float | None]:
     """Find the next target temperature transition within horizon_days."""
+    from homeassistant.util import dt as dt_util
+
     if not any(blocks.values()):
         return None, None
 
     current_temp = resolve_schedule_temp_at(now_utc, blocks, comfort_temp, eco_temp, away_temp)
-    base_local = now_utc.astimezone().replace(second=0, microsecond=0)
-    # Candidate timestamps are only block boundaries (from / to) across the next horizon_days
-    candidates: list[datetime] = []
+    base_local = dt_util.as_local(now_utc).replace(second=0, microsecond=0)
+    local_tz = base_local.tzinfo
+    base_utc = dt_util.as_utc(base_local)
+
+    # Candidate timestamps are only block boundaries (from / to) across the next horizon_days.
+    # Build wall-clock datetimes in local_tz so DST transitions land on exact local HH:MM.
+    candidates_utc: list[datetime] = []
     for day_offset in range(horizon_days + 1):
-        day_date = (base_local + timedelta(days=day_offset)).date()
+        day_date = base_local.date() + timedelta(days=day_offset)
         day_idx = day_date.weekday()
         for start_min, end_min, _preset, _temp in blocks.get(day_idx, ()):
             for m in (start_min, end_min):
-                cand_local = base_local.replace(
-                    year=day_date.year,
-                    month=day_date.month,
-                    day=day_date.day,
-                    hour=0,
-                    minute=0,
-                ) + timedelta(minutes=m)
-                if cand_local > base_local:
-                    candidates.append(cand_local)
+                if m == 1440:
+                    next_day = day_date + timedelta(days=1)
+                    cand_local = datetime(
+                        next_day.year, next_day.month, next_day.day, tzinfo=local_tz
+                    )
+                else:
+                    cand_local = datetime(
+                        day_date.year,
+                        day_date.month,
+                        day_date.day,
+                        m // 60,
+                        m % 60,
+                        tzinfo=local_tz,
+                    )
+                cand_utc = dt_util.as_utc(cand_local)
+                if cand_utc > base_utc:
+                    candidates_utc.append(cand_utc)
 
-    for cand_local in sorted(set(candidates)):
-        cand_utc = cand_local.astimezone(now_utc.tzinfo)
+    for cand_utc in sorted(set(candidates_utc)):
         next_temp = resolve_schedule_temp_at(cand_utc, blocks, comfort_temp, eco_temp, away_temp)
         if next_temp != current_temp:
             return cand_utc, next_temp

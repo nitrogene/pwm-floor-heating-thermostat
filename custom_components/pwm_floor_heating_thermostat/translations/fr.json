@@ -275,7 +275,8 @@
           "peak_cycle_cap": "Fin cycle HP",
           "max_run_cap": "Pause diffusion",
           "thermal_runaway": "Emballement",
-          "cycle_budget_exhausted": "Budget cycles"
+          "cycle_budget_exhausted": "Budget cycles",
+          "actuator_fault": "Défaut actionneur (verrouillé)"
         }
       },
       "slab_power_w": {

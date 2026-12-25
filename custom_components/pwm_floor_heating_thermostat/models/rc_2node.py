@@ -130,12 +130,19 @@ class Rc2NodeModel(ThermalModelBase):
             t_room + 0.5 * dt_h * (k1_r + k2_r),
         )
 
+    def _estimate_initial_slab_temp(self, t_room: float, t_ext: float) -> float:
+        """Estimate equilibrium slab temperature with bounded ratio to avoid unphysical spikes."""
+        ratio = min(self._k_ext / self._b, 5.0)
+        delta = min(15.0, ratio * max(0.0, t_room - t_ext))
+        return t_room + delta
+
     def update(self, obs: ModelObservation) -> ModelSnapshot:
         """Advance Luenberger observer with new observation and update error metrics."""
         now = obs.now_utc
         t_obs = obs.room_temp
         t_ext = obs.outdoor_temp if obs.outdoor_temp is not None else 5.0
         u = 1.0 if obs.heater_active else 0.0
+        max_outage_sec = 6.0 * 3600.0
 
         if t_obs is None:
             if (
@@ -148,10 +155,13 @@ class Rc2NodeModel(ThermalModelBase):
             self._last_window_ts = now
             dt_sec = (now - self._last_update).total_seconds()
             if dt_sec >= 20.0:
-                dt_h = min(dt_sec, 900.0) / 3600.0
-                self._t_slab, self._t_room_est = self._rk2_step(
-                    self._t_slab, self._t_room_est, u, t_ext, t_ext, dt_h
-                )
+                capped_sec = min(dt_sec, max_outage_sec)
+                n_sub = max(1, math.ceil(capped_sec / 900.0))
+                step_h = (capped_sec / n_sub) / 3600.0
+                for _ in range(n_sub):
+                    self._t_slab, self._t_room_est = self._rk2_step(
+                        self._t_slab, self._t_room_est, u, t_ext, t_ext, step_h
+                    )
                 self._derivative_smooth = 0.0
                 self._last_update = now
             traj = self.predict_trajectory(obs, self._lookahead_hours, u_profile=0.0, dt_minutes=5.0)
@@ -162,21 +172,31 @@ class Rc2NodeModel(ThermalModelBase):
 
         if self._t_slab is None or self._t_room_est is None or self._last_update is None:
             self._t_room_est = float(t_obs)
-            self._t_slab = float(t_obs) + (self._k_ext / self._b) * max(0.0, float(t_obs) - t_ext)
+            self._t_slab = self._estimate_initial_slab_temp(float(t_obs), t_ext)
             self._last_update = now
             self._derivative_smooth = 0.0
         else:
             dt_sec = (now - self._last_update).total_seconds()
-            if dt_sec >= 20.0:
-                dt_h = min(dt_sec, 900.0) / 3600.0
-                ts0 = self._t_slab
-                tr0 = self._t_room_est
-                innov = float(t_obs) - tr0
-                ds = self._p_chauffe * u - self._a * (ts0 - tr0) + self._l_slab * innov
-                dr = self._b * (ts0 - tr0) - self._k_ext * (tr0 - t_ext) + self._l_room * innov
-                self._t_slab = ts0 + dt_h * ds
-                self._t_room_est = tr0 + dt_h * dr
-                alpha_v = min(1.0, dt_h / 1.0)
+            if dt_sec > max_outage_sec:
+                # Re-initialize cleanly after very long outage (> 6h)
+                self._t_room_est = float(t_obs)
+                self._t_slab = self._estimate_initial_slab_temp(float(t_obs), t_ext)
+                self._derivative_smooth = 0.0
+                self._last_update = now
+            elif dt_sec >= 20.0:
+                n_sub = max(1, math.ceil(dt_sec / 900.0))
+                step_h = (dt_sec / n_sub) / 3600.0
+                dr = self._derivative_smooth
+                for _ in range(n_sub):
+                    ts0 = self._t_slab
+                    tr0 = self._t_room_est
+                    innov = float(t_obs) - tr0
+                    ds = self._p_chauffe * u - self._a * (ts0 - tr0) + self._l_slab * innov
+                    dr = self._b * (ts0 - tr0) - self._k_ext * (tr0 - t_ext) + self._l_room * innov
+                    self._t_slab = ts0 + step_h * ds
+                    self._t_room_est = tr0 + step_h * dr
+                dt_h_eff = min(dt_sec, 3600.0) / 3600.0
+                alpha_v = min(1.0, dt_h_eff / 1.0)
                 self._derivative_smooth = max(
                     -2.5,
                     min(2.5, self._derivative_smooth + alpha_v * (dr - self._derivative_smooth)),
@@ -185,7 +205,7 @@ class Rc2NodeModel(ThermalModelBase):
                 slab_w_now = max(0.0, self._b * c_room_wh_k * (self._t_slab - float(t_obs)))
                 loss_w_now = self._heat_loss_wk * max(0.0, float(t_obs) - t_ext)
                 res_w_now = (c_room_wh_k * self._derivative_smooth) - (slab_w_now - loss_w_now)
-                alpha_fg = min(0.05, dt_h / 4.0)
+                alpha_fg = min(0.05, dt_h_eff / 4.0)
                 self._free_gain_w = max(
                     -300.0,
                     min(1500.0, self._free_gain_w + alpha_fg * (res_w_now - self._free_gain_w)),
@@ -294,7 +314,7 @@ class Rc2NodeModel(ThermalModelBase):
         ts = (
             float(self._t_slab)
             if self._t_slab is not None
-            else tr + (self._k_ext / self._b) * max(0.0, tr - t_ext_series[0])
+            else self._estimate_initial_slab_temp(tr, t_ext_series[0])
         )
 
         c_room_wh_k = self._c_room_kwh_k * 1000.0
@@ -333,35 +353,65 @@ class Rc2NodeModel(ThermalModelBase):
             "free_gain_w": self._free_gain_w,
         }
 
+    @staticmethod
+    def _safe_float(value: Any, default: float | None = None) -> float | None:
+        if value is None:
+            return default
+        try:
+            parsed = float(value)
+            return parsed if math.isfinite(parsed) else default
+        except (ValueError, TypeError):
+            return default
+
+    @staticmethod
+    def _safe_iso(value: Any) -> datetime | None:
+        if not isinstance(value, str):
+            return None
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+
     def restore_state(self, data: dict[str, Any]) -> None:
-        """Restore observer state from JSON dict."""
+        """Restore observer state from JSON dict defensively."""
         if not isinstance(data, dict):
             return
-        self._t_slab = float(data["t_slab"]) if data.get("t_slab") is not None else None
-        self._t_room_est = float(data["t_room_est"]) if data.get("t_room_est") is not None else None
-        self._derivative_smooth = float(data.get("derivative_smooth", 0.0) or 0.0)
-        self._temp_projected = float(data["temp_projected"]) if data.get("temp_projected") is not None else None
-        self._temp_predicted_for_now = (
-            float(data["temp_predicted_for_now"]) if data.get("temp_predicted_for_now") is not None else None
-        )
-        self._model_error = float(data["model_error"]) if data.get("model_error") is not None else None
-        self._model_error_rms = float(data["model_error_rms"]) if data.get("model_error_rms") is not None else None
-        self._free_gain_w = max(-300.0, min(1500.0, float(data.get("free_gain_w", 0.0) or 0.0)))
+        self._t_slab = self._safe_float(data.get("t_slab"))
+        self._t_room_est = self._safe_float(data.get("t_room_est"))
+        self._derivative_smooth = self._safe_float(data.get("derivative_smooth"), 0.0) or 0.0
+        self._temp_projected = self._safe_float(data.get("temp_projected"))
+        self._temp_predicted_for_now = self._safe_float(data.get("temp_predicted_for_now"))
+        self._model_error = self._safe_float(data.get("model_error"))
+        self._model_error_rms = self._safe_float(data.get("model_error_rms"))
+        fg = self._safe_float(data.get("free_gain_w"), 0.0) or 0.0
+        self._free_gain_w = max(-300.0, min(1500.0, fg))
 
-        if isinstance(data.get("last_update"), str):
-            self._last_update = datetime.fromisoformat(data["last_update"])
-        if isinstance(data.get("last_window_ts"), str):
-            self._last_window_ts = datetime.fromisoformat(data["last_window_ts"])
+        last_upd = self._safe_iso(data.get("last_update"))
+        if last_upd is not None:
+            self._last_update = last_upd
+        last_win = self._safe_iso(data.get("last_window_ts"))
+        if last_win is not None:
+            self._last_window_ts = last_win
 
         self._projection_history = []
-        for item in data.get("projection_history", []):
-            if isinstance(item, list) and len(item) == 2:
-                self._projection_history.append((datetime.fromisoformat(item[0]), float(item[1])))
+        raw_proj = data.get("projection_history", [])
+        if isinstance(raw_proj, list):
+            for item in raw_proj:
+                if isinstance(item, list) and len(item) == 2:
+                    ts = self._safe_iso(item[0])
+                    val = self._safe_float(item[1])
+                    if ts is not None and val is not None:
+                        self._projection_history.append((ts, val))
 
         self._model_error_history = []
-        for item in data.get("model_error_history", []):
-            if isinstance(item, list) and len(item) == 2:
-                self._model_error_history.append((datetime.fromisoformat(item[0]), float(item[1])))
+        raw_err = data.get("model_error_history", [])
+        if isinstance(raw_err, list):
+            for item in raw_err:
+                if isinstance(item, list) and len(item) == 2:
+                    ts = self._safe_iso(item[0])
+                    val = self._safe_float(item[1])
+                    if ts is not None and val is not None:
+                        self._model_error_history.append((ts, val))
 
     def get_diagnostics(self) -> dict[str, Any]:
         """Return anonymized RC 2-node model diagnostics."""
