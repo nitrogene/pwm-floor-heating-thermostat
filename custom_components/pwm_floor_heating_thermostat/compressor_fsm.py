@@ -192,3 +192,57 @@ def reconcile_external_heater_off(
         "last_state_change": now,
         "early_cutoff": False,
     }
+
+
+def transition_on_start(
+    now: datetime,
+    last_stop_time: datetime | None,
+    effective_dead_time_hours: float,
+    cycles_today: int,
+    decision_key: str,
+) -> dict[str, Any]:
+    """Compute centralized FSM state transition upon authorized compressor start."""
+    required_rest_sec = 2.0 * effective_dead_time_hours * 3600.0
+    started_from_rest = (
+        last_stop_time is None or (now - last_stop_time).total_seconds() >= required_rest_sec
+    )
+    return {
+        "fsm_state": FSM_RUNNING_MIN_LOCK,
+        "last_state_change": now,
+        "cycle_start_time": now,
+        "cycle_start_decision_key": decision_key,
+        "cycle_started_from_rest": started_from_rest,
+        "cycles_today": cycles_today + 1,
+    }
+
+
+def transition_on_stop(
+    now: datetime,
+    cycle_start_time: datetime | None,
+    today_start_utc: datetime,
+    hours_run_today: float,
+    consecutive_actuator_failures: int,
+    decision_key: str,
+) -> dict[str, Any]:
+    """Compute centralized FSM state transition upon authorized compressor stop."""
+    new_hours = hours_run_today
+    new_failures = consecutive_actuator_failures
+    if cycle_start_time is not None:
+        run_sec = (now - cycle_start_time).total_seconds()
+        effective_start = max(cycle_start_time, today_start_utc)
+        run_sec_today = max(0.0, (now - effective_start).total_seconds())
+        new_hours += run_sec_today / 3600.0
+        if run_sec >= 300.0:
+            new_failures = 0
+
+    return {
+        "fsm_state": FSM_WAITING_MIN_OFF,
+        "last_state_change": now,
+        "last_stop_time": now,
+        "last_stop_decision_key": decision_key,
+        "cycle_start_time": None,
+        "cycle_started_from_rest": False,
+        "cycle_start_decision_key": None,
+        "hours_run_today": new_hours,
+        "consecutive_actuator_failures": new_failures,
+    }

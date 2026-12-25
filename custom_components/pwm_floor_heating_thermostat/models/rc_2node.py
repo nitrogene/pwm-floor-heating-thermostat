@@ -17,12 +17,34 @@ from .base import (
 
 
 class Rc2NodeModel(ThermalModelBase):
-    """Two-node RC thermal model (Slab + Room) with closed-loop observer and RK2 solver."""
+    """Two-node RC thermal model (Slab + Room) with Luenberger observer and RK2 solver.
+
+    Continuous-time state-space equations:
+        dT_slab/dt = p_chauffe * u - a * (T_slab - T_room)
+        dT_room/dt = b * (T_slab - T_room) - k_ext * (T_room - T_ext)
+
+    Closed-loop Luenberger observer (with innovation e = T_obs - T_room_est):
+        dT_slab/dt = p_chauffe * u - a * (T_slab - T_room_est) + l_slab * e
+        dT_room/dt = b * (T_slab - T_room_est) - k_ext * (T_room_est - T_ext) + l_room * e
+    """
 
     model_id: ClassVar[str] = "rc_2node"
     display_name: ClassVar[str] = "RC 2-Node State-Space (Slab + Room)"
     short_label: ClassVar[str] = "RC2"
     supports_slab_temp: ClassVar[bool] = True
+
+    MIN_P_CHAUFFE: ClassVar[float] = 0.05
+    MIN_A: ClassVar[float] = 0.005
+    MIN_B: ClassVar[float] = 0.005
+    MIN_K_EXT: ClassVar[float] = 0.001
+    MIN_LOOKAHEAD_HOURS: ClassVar[float] = 0.25
+    MIN_POWER_WATTS: ClassVar[float] = 100.0
+    MIN_HEAT_LOSS_WK: ClassVar[float] = 1.0
+    MAX_SLAB_INIT_RATIO: ClassVar[float] = 5.0
+    MAX_SLAB_INIT_DELTA_C: ClassVar[float] = 15.0
+    MAX_OUTAGE_RESET_SECONDS: ClassVar[float] = 6.0 * 3600.0
+    PENALTY_MIN_C_SLAB_KWH_K: ClassVar[float] = 3.5
+    PENALTY_MAX_C_SLAB_KWH_K: ClassVar[float] = 18.0
 
     def __init__(
         self,
@@ -37,13 +59,13 @@ class Rc2NodeModel(ThermalModelBase):
         l_slab: float = 0.25,
     ) -> None:
         """Initialize the 2-node RC model parameters and observer state."""
-        self._p_chauffe = max(0.05, float(p_chauffe))
-        self._a = max(0.005, float(a))
-        self._b = max(0.005, float(b))
-        self._k_ext = max(0.001, float(k_ext))
-        self._lookahead_hours = max(0.25, float(lookahead_hours))
-        self._power_watts = max(100.0, float(power_watts))
-        self._heat_loss_wk = max(1.0, float(heat_loss_wk))
+        self._p_chauffe = max(self.MIN_P_CHAUFFE, float(p_chauffe))
+        self._a = max(self.MIN_A, float(a))
+        self._b = max(self.MIN_B, float(b))
+        self._k_ext = max(self.MIN_K_EXT, float(k_ext))
+        self._lookahead_hours = max(self.MIN_LOOKAHEAD_HOURS, float(lookahead_hours))
+        self._power_watts = max(self.MIN_POWER_WATTS, float(power_watts))
+        self._heat_loss_wk = max(self.MIN_HEAT_LOSS_WK, float(heat_loss_wk))
         self._l_room = float(l_room)
         self._l_slab = float(l_slab)
 
@@ -132,8 +154,8 @@ class Rc2NodeModel(ThermalModelBase):
 
     def _estimate_initial_slab_temp(self, t_room: float, t_ext: float) -> float:
         """Estimate equilibrium slab temperature with bounded ratio to avoid unphysical spikes."""
-        ratio = min(self._k_ext / self._b, 5.0)
-        delta = min(15.0, ratio * max(0.0, t_room - t_ext))
+        ratio = min(self._k_ext / self._b, self.MAX_SLAB_INIT_RATIO)
+        delta = min(self.MAX_SLAB_INIT_DELTA_C, ratio * max(0.0, t_room - t_ext))
         return t_room + delta
 
     def update(self, obs: ModelObservation) -> ModelSnapshot:
@@ -142,7 +164,7 @@ class Rc2NodeModel(ThermalModelBase):
         t_obs = obs.room_temp
         t_ext = obs.outdoor_temp if obs.outdoor_temp is not None else 5.0
         u = 1.0 if obs.heater_active else 0.0
-        max_outage_sec = 6.0 * 3600.0
+        max_outage_sec = self.MAX_OUTAGE_RESET_SECONDS
 
         if t_obs is None:
             if (
@@ -471,10 +493,10 @@ class Rc2NodeModel(ThermalModelBase):
             penalty += 0.5 * ((a - b) / b)
 
         c_slab_kwh_k = power_kw / p_c
-        if c_slab_kwh_k < 3.5:
-            penalty += 0.15 * (3.5 - c_slab_kwh_k)
-        elif c_slab_kwh_k > 18.0:
-            penalty += 0.05 * (c_slab_kwh_k - 18.0)
+        if c_slab_kwh_k < cls.PENALTY_MIN_C_SLAB_KWH_K:
+            penalty += 0.15 * (cls.PENALTY_MIN_C_SLAB_KWH_K - c_slab_kwh_k)
+        elif c_slab_kwh_k > cls.PENALTY_MAX_C_SLAB_KWH_K:
+            penalty += 0.05 * (c_slab_kwh_k - cls.PENALTY_MAX_C_SLAB_KWH_K)
 
         return penalty
 
