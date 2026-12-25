@@ -197,7 +197,7 @@ def test_shared_inter_zone_cooldown_in_hass_data():
                 CONF_HEAT_LOSS: 100.0,
                 CONF_THERMAL_CAPACITY: 4.0,
                 CONF_DEAD_TIME: 1.0,
-                CONF_DRY_RUN: True,
+                CONF_DRY_RUN: False,
             }
             z = PwmFloorHeatingThermostat(hass, cfg)
             z._cur_temp = 17.0

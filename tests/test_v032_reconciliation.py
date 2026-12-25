@@ -222,15 +222,15 @@ def test_f03_peak_max_run_duration_numeric_minutes_unit(reconciliation_config):
     assert t3._peak_max_run_duration == timedelta(minutes=30)
 
 
-def test_f02_closed_loop_heater_rejection_reverts_to_idle_and_rolls_back_cycle(
+def test_f02_closed_loop_heater_rejection_enforces_min_off_and_keeps_cycle(
     reconciliation_config,
 ):
-    """[F-02] If hardware rejects turn_on (switch stays 'off'), revert to IDLE without phantom run hours."""
+    """[F-02 / P0-1] Early external heater cutoff/rejection must enforce WAITING_MIN_OFF and keep cycle counted."""
     async def _test():
         t = _create_thermostat(reconciliation_config)
         now = datetime.now(UTC)
 
-        # Simulate start_heating_safe called 90 seconds ago, but hardware stayed OFF (e.g. Guition MANUAL)
+        # Simulate start_heating_safe called 90 seconds ago, but hardware cut off / stayed OFF
         t._fsm_state = FSM_RUNNING_MIN_LOCK
         t._last_state_change = now - timedelta(seconds=90)
         t._cycle_start_time = now - timedelta(seconds=90)
@@ -244,10 +244,11 @@ def test_f02_closed_loop_heater_rejection_reverts_to_idle_and_rolls_back_cycle(
         # Next evaluation calls _async_start_heating_safe while still demanding heat
         await t._async_start_heating_safe()
 
-        assert t._fsm_state == FSM_IDLE
-        assert t._cycles_today == 0
+        assert t._fsm_state == FSM_WAITING_MIN_OFF
+        assert t._cycles_today == 1
         assert t._hours_run_today == 0.0
         assert t._cycle_start_time is None
+        assert t._consecutive_actuator_failures == 1
 
     asyncio.run(_test())
 

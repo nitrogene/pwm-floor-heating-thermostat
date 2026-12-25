@@ -48,4 +48,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload config entry after options change."""
-    await hass.config_entries.async_reload(entry.entry_id)
+    reloading = hass.data.setdefault(DOMAIN, {}).setdefault("_reloading_entries", set())
+    reloading.add(entry.entry_id)
+    try:
+        await hass.config_entries.async_reload(entry.entry_id)
+    finally:
+        reloading.discard(entry.entry_id)

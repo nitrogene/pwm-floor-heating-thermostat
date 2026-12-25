@@ -152,21 +152,28 @@ def reconcile_external_heater_off(
     zone_name: str,
     heater_entity: str,
 ) -> dict[str, Any]:
-    """Reconcile FSM when physical heater rejected turn_on or turned off externally."""
-    if elapsed_run_sec < 300.0:
+    """Reconcile FSM when physical heater rejected turn_on or turned off externally.
+
+    Always enforces FSM_WAITING_MIN_OFF and preserves cycles_today so a compressor
+    tripping on a hardware guard (HP/BP switch, thermal overload) or manual override
+    can never short-cycle in a loop.
+    """
+    early_cutoff = elapsed_run_sec < 300.0
+    if early_cutoff:
         _LOGGER.warning(
-            "Actuator confirmation failed for %s: %s is OFF %.0fs after turn_on "
-            "(hardware guard or manual override). Reconciled FSM back to IDLE without counting cycle.",
+            "Actuator cutoff/rejection for %s: %s is OFF %.0fs after turn_on "
+            "(hardware guard or manual override). Enforcing WAITING_MIN_OFF and keeping cycle counted.",
             zone_name,
             heater_entity,
             elapsed_run_sec,
         )
         return {
-            "fsm_state": FSM_IDLE,
-            "cycles_today": max(0, cycles_today - 1),
+            "fsm_state": FSM_WAITING_MIN_OFF,
+            "cycles_today": cycles_today,
             "hours_run_today": hours_run_today,
             "cycle_start_time": None,
-            "last_state_change": None,
+            "last_state_change": now,
+            "early_cutoff": True,
         }
 
     new_hours = hours_run_today + (elapsed_run_sec / 3600.0 if has_cycle_start else 0.0)
@@ -183,4 +190,5 @@ def reconcile_external_heater_off(
         "hours_run_today": new_hours,
         "cycle_start_time": None,
         "last_state_change": now,
+        "early_cutoff": False,
     }

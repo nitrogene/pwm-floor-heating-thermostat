@@ -93,6 +93,8 @@ async def async_get_config_entry_diagnostics(
             "peak_max_run_duration_min": peak_dur_min,
             "compressor_cycles_today": getattr(thermostat, "_cycles_today", None),
             "max_cycles_budget": getattr(thermostat, "_max_cycles", None),
+            "fault_latched": getattr(thermostat, "_fault_latched", None),
+            "consecutive_actuator_failures": getattr(thermostat, "_consecutive_actuator_failures", 0),
             "extra_state_attributes": getattr(thermostat, "extra_state_attributes", {}),
         }
 

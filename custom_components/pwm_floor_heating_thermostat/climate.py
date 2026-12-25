@@ -11,6 +11,7 @@ Thermodynamic model-based predictive thermostat for heavy underfloor heating:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -69,6 +70,7 @@ from .const import (
     ATTR_EARLIEST_TRANSITION_TIME,
     ATTR_EFFECTIVE_DEAD_TIME_HOURS,
     ATTR_EFFECTIVE_HEAT_LOSS_WK,
+    ATTR_FAULT_LATCHED,
     ATTR_FORECAST_OUTDOOR_TEMP_24H,
     ATTR_HEAT_LOSS_CONFIDENCE_SAMPLES,
     ATTR_HEAT_LOSS_POWER_W,
@@ -135,9 +137,11 @@ from .const import (
     CONF_WINDOW_TIMEOUT,
     DEAD_TIME_MAX_DEVIATION,
     DEAD_TIME_MIN_SAMPLES,
+    DECISION_ACTUATOR_FAULT,
     DECISION_CYCLE_BUDGET_EXHAUSTED,
     DECISION_IDLE,
     DECISION_OFF,
+    DECISION_THERMAL_RUNAWAY,
     DEFAULT_ACTIVE_MODEL,
     DEFAULT_AUTO_CALIBRATE_DEAD_TIME,
     DEFAULT_AUTO_CALIBRATE_HEAT_LOSS,
@@ -181,6 +185,7 @@ from .const import (
     FSM_WAITING_MIN_OFF,
     HEAT_LOSS_SAMPLE_EMA_WEIGHT,
     INTEGRATION_VERSION,
+    MAX_CONSECUTIVE_ACTUATOR_FAILURES,
     MAX_HEAT_LOSS_WK,
     MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K,
     MIN_HEAT_LOSS_RATIO,
@@ -588,6 +593,9 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             config.get(CONF_THERMAL_RUNAWAY_DERIVATIVE, DEFAULT_THERMAL_RUNAWAY_DERIVATIVE)
         )
         self._thermal_runaway_start_time: datetime | None = None
+        self._fault_latched: str | None = None
+        self._consecutive_actuator_failures: int = 0
+        self._control_lock: asyncio.Lock = asyncio.Lock()
         self._hard_overshoot_margin: float = float(
             config.get(CONF_HARD_OVERSHOOT_MARGIN, DEFAULT_HARD_OVERSHOOT_MARGIN)
         )
@@ -638,6 +646,8 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             "last_stop_time": self._last_stop_time.isoformat() if self._last_stop_time else None,
             "last_stop_decision_key": self._last_stop_decision_key,
             "cycle_started_from_rest": self._cycle_started_from_rest,
+            "fault_latched": self._fault_latched,
+            "consecutive_actuator_failures": self._consecutive_actuator_failures,
             "last_energy_tick_ts": (
                 self._last_energy_tick_ts.isoformat() if self._last_energy_tick_ts else None
             ),
@@ -660,13 +670,17 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             },
         }
 
-    def _build_model_observation(self, now: datetime) -> ModelObservation:
-        """Build a standardized ModelObservation from current thermostat state."""
-        heater_on = self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
+    def _is_calibration_heater_active(self) -> bool:
+        """Return heater activity for model/calibration (uses observed_heater in dry-run when configured)."""
         if self._dry_run and self._observed_heater and self.hass is not None:
             obs_st = self.hass.states.get(self._observed_heater)
             if obs_st is not None:
-                heater_on = obs_st.state in ("on", "heating")
+                return obs_st.state in ("on", "heating")
+        return self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
+
+    def _build_model_observation(self, now: datetime) -> ModelObservation:
+        """Build a standardized ModelObservation from current thermostat state."""
+        heater_on = self._is_calibration_heater_active()
         in_rec = self._window_recovery_until is not None and now < self._window_recovery_until
         out_temp = self._outdoor_temp if not self._outdoor_sensor_stale else None
         effective_room_temp = None if (self._window_open or in_rec) else self._cur_temp
@@ -739,6 +753,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             ("_dead_time_measured_hours", "dead_time_measured_hours", float),
             ("_window_open", "window_open", bool),
             ("_was_window_open", "was_window_open", bool),
+            ("_consecutive_actuator_failures", "consecutive_actuator_failures", int),
         ):
             val = data.get(key)
             if val is not None:
@@ -746,6 +761,10 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                     setattr(self, attr_name, caster(val))
                 except (ValueError, TypeError):
                     pass
+
+        raw_fault = data.get("fault_latched")
+        if isinstance(raw_fault, str) and raw_fault:
+            self._fault_latched = raw_fault
 
         for attr_name, key in (
             ("_last_state_change", "last_state_change"),
@@ -1036,8 +1055,46 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _async_startup)
 
     async def async_will_remove_from_hass(self) -> None:
-        """Persist internal model state before entity removal or reload."""
+        """Persist internal model state and safely turn off relay on permanent removal/disable."""
         await self._async_save_state_now()
+
+        if self.hass is not None and not self._dry_run and self._heater_entity:
+            entry_id = self._entry.entry_id if self._entry is not None else self._unique_id
+            domain_data = self.hass.data.get(DOMAIN, {}) if isinstance(self.hass.data, dict) else {}
+            reloading_entries = (
+                domain_data.get("_reloading_entries", set())
+                if isinstance(domain_data, dict)
+                else set()
+            )
+            is_reloading = entry_id is not None and entry_id in reloading_entries
+            is_stopping = getattr(self.hass, "is_stopping", False) is True
+
+            if not is_reloading and not is_stopping:
+                st = self.hass.states.get(self._heater_entity)
+                heater_is_on = st is not None and getattr(st, "state", None) == "on"
+                fsm_running = self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
+                if fsm_running or heater_is_on:
+                    domain = self._heater_entity.split(".")[0]
+                    _LOGGER.warning(
+                        "Thermostat %s is being unloaded/removed while heating (fsm=%s, relay=%s). "
+                        "Turning off %s to avoid leaving the heater stuck ON "
+                        "(configure a hardware auto-off watchdog on the relay as defense-in-depth).",
+                        self._name,
+                        self._fsm_state,
+                        "on" if heater_is_on else "unknown/off",
+                        self._heater_entity,
+                    )
+                    try:
+                        await self.hass.services.async_call(
+                            domain, "turn_off", {"entity_id": self._heater_entity}, blocking=False
+                        )
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.error(
+                            "Failed to turn off heater entity %s during unload: %s",
+                            self._heater_entity,
+                            err,
+                        )
+
         await super().async_will_remove_from_hass()
 
     @property
@@ -1250,6 +1307,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 self._next_schedule_change.isoformat() if self._next_schedule_change else None
             ),
             ATTR_NEXT_SCHEDULE_TEMP: self._next_schedule_temp,
+            ATTR_FAULT_LATCHED: self._fault_latched,
         }
 
     async def async_set_temperature(self, **kwargs) -> None:
@@ -1264,15 +1322,29 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self.async_write_ha_state()
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Change HVAC mode (Heat / Off)."""
+        """Change HVAC mode (Heat / Off) under the control lock to prevent race conditions."""
+        # Update mode immediately so any in-flight control loop awaiting an external service
+        # observes HVACMode.OFF before issuing a turn_on command.
         self._hvac_mode = hvac_mode
-        if hvac_mode == HVACMode.OFF:
-            self._decision_key = DECISION_OFF
-            self._decision_reason = "Thermostat is turned off (HVACMode.OFF)"
-            await self._async_stop_heating_safe()
-        else:
-            await self._async_control_heating()
-        self.async_write_ha_state()
+        async with self._control_lock:
+            self._hvac_mode = hvac_mode
+            if hvac_mode == HVACMode.OFF:
+                if self._fault_latched is not None or self._consecutive_actuator_failures > 0:
+                    _LOGGER.info(
+                        "Thermostat %s: latched safety fault (%s) acknowledged and cleared via HVACMode.OFF.",
+                        self._name,
+                        self._fault_latched,
+                    )
+                    self._fault_latched = None
+                    self._consecutive_actuator_failures = 0
+                    self._thermal_runaway_start_time = None
+                    self._schedule_state_save()
+                self._decision_key = DECISION_OFF
+                self._decision_reason = "Thermostat is turned off (HVACMode.OFF)"
+                await self._async_stop_heating_safe()
+            else:
+                await self._async_control_heating_locked()
+            self.async_write_ha_state()
 
     @staticmethod
     def _extract_state_timestamp(state: Any) -> datetime | None:
@@ -1359,10 +1431,15 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 self._heater_entity,
                 self._fsm_state,
             )
-            self.hass.async_create_task(self._async_stop_heating_safe())
+            self.hass.async_create_task(self._async_reconcile_unexpected_heater_on())
         elif new_state.state == "off" and self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]:
             if self._reconcile_rejected_or_stopped_heater(dt_util.utcnow(), force=True):
                 self.async_write_ha_state()
+
+    async def _async_reconcile_unexpected_heater_on(self) -> None:
+        """Stop an unexpectedly energized heater under the control lock."""
+        async with self._control_lock:
+            await self._async_stop_heating_safe()
 
     def _reconcile_rejected_or_stopped_heater(self, now: datetime, force: bool = False) -> bool:
         """Reconcile FSM if the physical heater rejected a turn_on command or turned off externally."""
@@ -1398,6 +1475,24 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self._last_state_change = res["last_state_change"]
         self._hvac_action = HVACAction.IDLE
         self._simulated_heater_state = False
+
+        if res.get("early_cutoff"):
+            self._consecutive_actuator_failures += 1
+            if self._consecutive_actuator_failures >= MAX_CONSECUTIVE_ACTUATOR_FAILURES:
+                self._fault_latched = DECISION_ACTUATOR_FAULT
+                self._decision_key = DECISION_ACTUATOR_FAULT
+                self._decision_reason = (
+                    f"Actuator fault latched after {self._consecutive_actuator_failures} consecutive "
+                    "early cutoffs/rejections: switch thermostat OFF then HEAT to acknowledge."
+                )
+                _LOGGER.error(
+                    "Thermostat %s: %s",
+                    self._name,
+                    self._decision_reason,
+                )
+        else:
+            self._consecutive_actuator_failures = 0
+
         self._schedule_state_save()
         return True
 
@@ -1526,7 +1621,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
     def _record_slab_energy_pulse(self, now_utc: datetime) -> None:
         """Accumulate compressor injected energy (kWh) for Mode A 24h heat-loss calibration."""
-        if self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]:
+        if self._is_calibration_heater_active():
             ref_ts = self._last_energy_tick_ts or self._cycle_start_time or now_utc
             dt_hours = max(0.0, (now_utc - ref_ts).total_seconds() / 3600.0)
             if 0.0 < dt_hours <= 4.0:
@@ -1603,12 +1698,23 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         """Integrate hourly power demand curve (kW) over a fractional horizon in hours."""
         return integrate_demand_curve_kwh(curve_kw, hours)
 
+    @staticmethod
+    def _today_start_utc(now_utc: datetime) -> datetime:
+        """Return the UTC timestamp corresponding to local midnight at the start of today."""
+        now_local = dt_util.as_local(now_utc)
+        midnight_local = datetime(
+            now_local.year, now_local.month, now_local.day, tzinfo=now_local.tzinfo
+        )
+        return dt_util.as_utc(midnight_local)
+
     @property
     def _total_heating_hours_today(self) -> float:
-        """Total cumulative heating run hours today (including active cycle)."""
+        """Total cumulative heating run hours today (including post-midnight portion of active cycle)."""
         total = self._hours_run_today
         if self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL] and self._cycle_start_time:
-            total += (dt_util.utcnow() - self._cycle_start_time).total_seconds() / 3600.0
+            now = dt_util.utcnow()
+            effective_start = max(self._cycle_start_time, self._today_start_utc(now))
+            total += max(0.0, (now - effective_start).total_seconds()) / 3600.0
         return total
 
     def _check_window_open_state(self, now_utc: datetime) -> None:
@@ -1666,23 +1772,6 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self._derivative_smooth = 0.0
         if res["update_observer_ts"]:
             self._observer_last_update = now
-
-    def _update_trajectory_projection(self, now: datetime) -> None:
-        """Estimate filtered state and project slab trajectory at t + theta using continuous-discrete alpha-beta observer."""
-        if self._cur_temp is None:
-            return
-
-        # Deduplication guard: ignore sub-second duplicate calls (< 1 second)
-        if self._observer_last_update is not None:
-            if (now - self._observer_last_update).total_seconds() < 1.0:
-                return
-
-        # Maintain 15-minute history window for rapid thermal drop / ventilation detection
-        self._temp_history.append((now, self._cur_temp))
-        cutoff_15m = now - timedelta(minutes=15)
-        self._temp_history = [(t, v) for t, v in self._temp_history if t >= cutoff_15m]
-
-        self._handle_window_recovery_state(now)
 
     def _apply_model_snapshot(self, snap: ModelSnapshot) -> None:
         """Apply telemetry and state estimates from a ModelSnapshot to the thermostat."""
@@ -1761,7 +1850,12 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 pass
 
     async def _async_control_heating(self, now: datetime | None = None) -> None:
-        """Main algorithmic loop: thermodynamic energy balance and model-based scheduling."""
+        """Main algorithmic loop serialized by _control_lock."""
+        async with self._control_lock:
+            await self._async_control_heating_locked(now=now)
+
+    async def _async_control_heating_locked(self, now: datetime | None = None) -> None:
+        """Execute thermodynamic control loop while holding _control_lock."""
         now_utc = dt_util.utcnow()
 
         # Midnight daily mechanical cycle counter reset (evaluated unconditionally regardless of mode)
@@ -1788,6 +1882,15 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
         if self._fsm_state == FSM_WAITING_MIN_OFF and elapsed >= self._min_off_duration.total_seconds():
             self._fsm_state = FSM_IDLE
+
+        if self._fault_latched is not None:
+            self._decision_key = self._fault_latched
+            self._decision_reason = (
+                f"Safety fault latched ({self._fault_latched}): "
+                "switch thermostat OFF then HEAT to acknowledge."
+            )
+            await self._async_stop_heating_safe()
+            return
 
         # Check Stale Sensor Watchdog (Indoor & Outdoor)
         self._sensor_stale = False
@@ -1981,6 +2084,23 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._scheduled_off_peak_start_time = decision.scheduled_off_peak_start_time
         self._thermal_runaway_start_time = decision.thermal_runaway_start_time
 
+        if decision.decision_key == DECISION_THERMAL_RUNAWAY:
+            self._fault_latched = DECISION_THERMAL_RUNAWAY
+            self._schedule_state_save()
+            _LOGGER.error(
+                "Thermostat %s: thermal runaway fault latched. "
+                "Heating will remain locked until thermostat is switched OFF then HEAT.",
+                self._name,
+            )
+
+        # Re-check HVAC mode and fault latch after awaits (weather/schedule fetches)
+        if self._hvac_mode != HVACMode.HEAT:
+            should_heat = False
+            self._decision_key = DECISION_OFF
+            self._decision_reason = "Thermostat is turned off (HVACMode.OFF)"
+        elif self._fault_latched is not None:
+            should_heat = False
+
         # 6. Execute heating decision under strict FSM constraints
         if should_heat:
             await self._async_start_heating_safe()
@@ -2052,7 +2172,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         # 9. Experimental identification of slab transport dead time theta (inflection point)
         # Only accept samples from cycles started after a relaxed slab (>= 2 * theta rest) with no solar gain.
         if (
-            self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]
+            self._is_calibration_heater_active()
             and self._cycle_start_time
             and self._cycle_started_from_rest
             and self._heating_start_derivative is not None
@@ -2107,13 +2227,19 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                         h = int(parts[0])
                         m = int(parts[1])
                         s = int(parts[2]) if len(parts) > 2 else 0
-                        now_local = now.astimezone() if now.tzinfo else now
-                        today_local = now_local.replace(hour=h, minute=m, second=s, microsecond=0)
-                        if today_local <= now_local:
-                            slot_local = today_local + timedelta(days=1)
+                        now_local = dt_util.as_local(now) if now.tzinfo else now
+                        local_tz = now_local.tzinfo
+                        today_local = datetime(
+                            now_local.year, now_local.month, now_local.day, h, m, s, tzinfo=local_tz
+                        )
+                        if dt_util.as_utc(today_local) <= dt_util.as_utc(now_local):
+                            next_day = now_local.date() + timedelta(days=1)
+                            slot_local = datetime(
+                                next_day.year, next_day.month, next_day.day, h, m, s, tzinfo=local_tz
+                            )
                         else:
                             slot_local = today_local
-                        return slot_local.astimezone(UTC)
+                        return dt_util.as_utc(slot_local)
                     except (ValueError, TypeError):
                         pass
 
@@ -2153,11 +2279,17 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                         h = int(parts[0])
                         m = int(parts[1])
                         s = int(parts[2]) if len(parts) > 2 else 0
-                        now_local = now.astimezone() if now.tzinfo else now
-                        end_local = now_local.replace(hour=h, minute=m, second=s, microsecond=0)
-                        if end_local <= now_local:
-                            end_local += timedelta(days=1)
-                        return end_local.astimezone(UTC)
+                        now_local = dt_util.as_local(now) if now.tzinfo else now
+                        local_tz = now_local.tzinfo
+                        end_local = datetime(
+                            now_local.year, now_local.month, now_local.day, h, m, s, tzinfo=local_tz
+                        )
+                        if dt_util.as_utc(end_local) <= dt_util.as_utc(now_local):
+                            next_day = now_local.date() + timedelta(days=1)
+                            end_local = datetime(
+                                next_day.year, next_day.month, next_day.day, h, m, s, tzinfo=local_tz
+                            )
+                        return dt_util.as_utc(end_local)
                     except (ValueError, TypeError):
                         pass
 
@@ -2171,13 +2303,21 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                         h = int(parts[0])
                         m = int(parts[1])
                         s = int(parts[2]) if len(parts) > 2 else 0
-                        now_local = now.astimezone() if now.tzinfo else now
-                        start_local = now_local.replace(hour=h, minute=m, second=s, microsecond=0)
-                        if start_local > now_local:
-                            start_local -= timedelta(days=1)
-                        end_local = start_local + timedelta(hours=self._off_peak_duration_hours)
-                        if end_local > now_local:
-                            return end_local.astimezone(UTC)
+                        now_local = dt_util.as_local(now) if now.tzinfo else now
+                        local_tz = now_local.tzinfo
+                        start_local = datetime(
+                            now_local.year, now_local.month, now_local.day, h, m, s, tzinfo=local_tz
+                        )
+                        if dt_util.as_utc(start_local) > dt_util.as_utc(now_local):
+                            prev_day = now_local.date() - timedelta(days=1)
+                            start_local = datetime(
+                                prev_day.year, prev_day.month, prev_day.day, h, m, s, tzinfo=local_tz
+                            )
+                        end_utc = dt_util.as_utc(start_local) + timedelta(
+                            hours=self._off_peak_duration_hours
+                        )
+                        if end_utc > dt_util.as_utc(now_local):
+                            return end_utc
                     except (ValueError, TypeError):
                         pass
 
@@ -2327,6 +2467,15 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         """Start compressor if minimum off-cycle safety conditions are satisfied."""
         now = dt_util.utcnow()
 
+        if self._hvac_mode != HVACMode.HEAT or self._fault_latched is not None:
+            _LOGGER.debug(
+                "Start denied for %s: mode=%s, fault_latched=%s",
+                self._name,
+                self._hvac_mode,
+                self._fault_latched,
+            )
+            return
+
         if self._fsm_state in [FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]:
             self._reconcile_rejected_or_stopped_heater(now)
             return
@@ -2392,10 +2541,11 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._heating_start_derivative = self._derivative_smooth
         self._hvac_action = HVACAction.HEATING
         self._cycles_today += 1
-        shared = self._get_shared_startup_state()
-        if shared is not None:
-            shared["last_start_ts"] = now
-            shared["last_start_zone"] = self._unique_id or self._name
+        if not self._dry_run:
+            shared = self._get_shared_startup_state()
+            if shared is not None:
+                shared["last_start_ts"] = now
+                shared["last_start_zone"] = self._unique_id or self._name
         self._schedule_state_save()
 
     async def _async_stop_heating_safe(self) -> None:
@@ -2486,7 +2636,11 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         if self._cycle_start_time:
             self._record_slab_energy_pulse(now)
             run_sec = (now - self._cycle_start_time).total_seconds()
-            self._hours_run_today += run_sec / 3600.0
+            effective_start = max(self._cycle_start_time, self._today_start_utc(now))
+            run_sec_today = max(0.0, (now - effective_start).total_seconds())
+            self._hours_run_today += run_sec_today / 3600.0
+            if run_sec >= 300.0:
+                self._consecutive_actuator_failures = 0
             self._cycle_start_time = None
             self._last_energy_tick_ts = None
 

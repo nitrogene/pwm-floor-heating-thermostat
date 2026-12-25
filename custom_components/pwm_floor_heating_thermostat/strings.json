@@ -268,7 +268,8 @@
           "peak_cycle_cap": "Peak cycle cap",
           "max_run_cap": "Max run pause",
           "thermal_runaway": "Thermal runaway",
-          "cycle_budget_exhausted": "Cycle budget full"
+          "cycle_budget_exhausted": "Cycle budget full",
+          "actuator_fault": "Actuator fault (latched)"
         }
       },
       "slab_power_w": {

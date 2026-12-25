@@ -261,6 +261,7 @@ def test_weather_forecast_cache_ttl(base_config):
         assert hass.services.async_call.await_count == 1
 
         # State change invalidates cache
+        hass.async_create_task = MagicMock(side_effect=lambda coro: coro.close())
         thermostat.hass = hass
         thermostat._async_weather_entity_changed(None)
         curve3 = await thermostat._async_get_weather_hourly_forecast(t0 + timedelta(minutes=6))
