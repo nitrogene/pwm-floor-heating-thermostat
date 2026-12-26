@@ -55,12 +55,21 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.util import dt as dt_util
 
+from .calibration import (
+    compute_effective_dead_time,
+    compute_effective_heat_loss,
+    evaluate_dead_time_inflection,
+    evaluate_mode_a_heat_loss_sample,
+)
 from .compressor_fsm import (
+    advance_fsm_timers,
     can_start_compressor,
     can_stop_compressor,
     get_inter_zone_cooldown_remaining,
     reconcile_external_heater_off,
     reconcile_restored_fsm,
+    transition_on_start,
+    transition_on_stop,
 )
 from .const import (
     ATTR_COUNTERS_DATE,
@@ -88,8 +97,6 @@ from .const import (
     ATTR_SENSOR_STALE,
     ATTR_SLAB_POWER_W,
     ATTR_WEATHER_OUTAGE_FALLBACK_ACTIVE,
-    AUTO_CALIBRATE_MAX_DEVIATION,
-    AUTO_CALIBRATE_MIN_SAMPLES,
     CONF_ACTIVE_MODEL,
     CONF_AUTO_CALIBRATE_DEAD_TIME,
     CONF_AUTO_CALIBRATE_HEAT_LOSS,
@@ -135,8 +142,6 @@ from .const import (
     CONF_WINDOW_DROP_THRESHOLD,
     CONF_WINDOW_SENSOR,
     CONF_WINDOW_TIMEOUT,
-    DEAD_TIME_MAX_DEVIATION,
-    DEAD_TIME_MIN_SAMPLES,
     DECISION_ACTUATOR_FAULT,
     DECISION_CYCLE_BUDGET_EXHAUSTED,
     DECISION_IDLE,
@@ -183,13 +188,9 @@ from .const import (
     FSM_RUNNING_MIN_LOCK,
     FSM_RUNNING_NORMAL,
     FSM_WAITING_MIN_OFF,
-    HEAT_LOSS_SAMPLE_EMA_WEIGHT,
     INTEGRATION_VERSION,
     MAX_CONSECUTIVE_ACTUATOR_FAILURES,
-    MAX_HEAT_LOSS_WK,
     MIN_EFFECTIVE_THERMAL_CAPACITY_KWH_K,
-    MIN_HEAT_LOSS_RATIO,
-    MIN_HEAT_LOSS_WK,
     MULTI_ZONE_STARTUP_COOLDOWN_SECONDS,
     PRESET_AUTO,
     WEATHER_FORECAST_CACHE_TTL_SECONDS,
@@ -208,6 +209,12 @@ from .models import (
     ModelSnapshot,
     ThermalModelBase,
     create_thermal_model,
+)
+from .persistence import (
+    apply_persisted_store,
+    build_persisted_state,
+    migrate_from_restore_entity_state,
+    parse_iso_history,
 )
 from .strategy import StrategyContext, evaluate_heating_strategy
 
@@ -513,6 +520,10 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._last_stop_time: datetime | None = None
         self._last_stop_decision_key: str | None = None
         self._cycle_started_from_rest: bool = False
+        self._observed_cycle_start_time: datetime | None = None
+        self._observed_last_stop_time: datetime | None = None
+        self._observed_cycle_started_from_rest: bool = False
+        self._observed_heating_start_derivative: float | None = None
 
         # Temperature presets & optional weekly schedule
         self._eco_temp = float(config.get(CONF_ECO_TEMP, DEFAULT_ECO_TEMP))
@@ -617,58 +628,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
     def _build_persisted_state(self) -> dict[str, Any]:
         """Serialize internal histories, FSM lock state, and observer state for persistent storage."""
-        return {
-            "fsm_state": self._fsm_state,
-            "cycle_start_decision_key": self._cycle_start_decision_key,
-            "last_state_change": self._last_state_change.isoformat() if self._last_state_change else None,
-            "cycle_start_time": self._cycle_start_time.isoformat() if self._cycle_start_time else None,
-            "cycles_today": self._cycles_today,
-            "hours_run_today": round(self._hours_run_today, 4),
-            "counters_date": str(self._last_day_reset),
-            "temp_history": [[t.isoformat(), round(v, 2)] for t, v in self._temp_history[-60:]],
-            "cur_temp_ts": self._cur_temp_ts.isoformat() if self._cur_temp_ts else None,
-            "outdoor_temp_ts": self._outdoor_temp_ts.isoformat() if self._outdoor_temp_ts else None,
-            "last_heat_loss_sample_ts": (
-                self._last_heat_loss_sample_ts.isoformat() if self._last_heat_loss_sample_ts else None
-            ),
-            "heat_loss_samples_count": self._heat_loss_samples_count,
-            "heat_loss_measured_wk": self._heat_loss_measured_wk,
-            "cumulative_injected_kwh": round(self._cumulative_injected_kwh, 4),
-            "energy_balance_history": [
-                [t.isoformat(), round(e, 4), round(ti, 2), round(to, 2)]
-                for t, e, ti, to in self._energy_balance_history[-28:]
-            ],
-            "last_window_open_ts": (
-                self._last_window_open_ts.isoformat() if self._last_window_open_ts else None
-            ),
-            "dead_time_samples_count": self._dead_time_samples_count,
-            "dead_time_measured_hours": self._dead_time_measured_hours,
-            "last_stop_time": self._last_stop_time.isoformat() if self._last_stop_time else None,
-            "last_stop_decision_key": self._last_stop_decision_key,
-            "cycle_started_from_rest": self._cycle_started_from_rest,
-            "fault_latched": self._fault_latched,
-            "consecutive_actuator_failures": self._consecutive_actuator_failures,
-            "last_energy_tick_ts": (
-                self._last_energy_tick_ts.isoformat() if self._last_energy_tick_ts else None
-            ),
-            "outdoor_history_24h": [[t.isoformat(), round(v, 2)] for t, v in self._outdoor_history_24h],
-            "weather_forecast_curve": [
-                [t.isoformat(), round(v, 2)] for t, v in self._weather_forecast_curve
-            ],
-            "weather_forecast_cache_ts": (
-                self._weather_forecast_cache_ts.isoformat() if self._weather_forecast_cache_ts else None
-            ),
-            "window_open": self._window_open,
-            "was_window_open": self._was_window_open,
-            "window_open_time": self._window_open_time.isoformat() if self._window_open_time else None,
-            "window_recovery_until": (
-                self._window_recovery_until.isoformat() if self._window_recovery_until else None
-            ),
-            "active_model_state": self._active_model.dump_state(),
-            "shadow_models_state": {
-                mid: model.dump_state() for mid, model in self._shadow_models.items()
-            },
-        }
+        return build_persisted_state(self)
 
     def _is_calibration_heater_active(self) -> bool:
         """Return heater activity for model/calibration (uses observed_heater in dry-run when configured)."""
@@ -705,169 +665,17 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
     @staticmethod
     def _parse_iso_history(raw_items: Any, cutoff: datetime) -> list[tuple[datetime, float]]:
         """Parse and prune timestamped float history entries from JSON storage."""
-        parsed: list[tuple[datetime, float]] = []
-        if not isinstance(raw_items, list):
-            return parsed
-        for item in raw_items:
-            if not isinstance(item, (list, tuple)) or len(item) != 2:
-                continue
-            try:
-                ts = datetime.fromisoformat(str(item[0]))
-                if ts.tzinfo is None:
-                    ts = ts.replace(tzinfo=UTC)
-                val = float(item[1])
-                if ts >= cutoff:
-                    parsed.append((ts, val))
-            except (ValueError, TypeError):
-                continue
-        return parsed
+        return parse_iso_history(raw_items, cutoff)
 
-    async def _async_restore_persisted_store(self) -> None:
-        """Restore internal histories and observer state from Home Assistant storage."""
+    async def _async_restore_persisted_store(self) -> bool:
+        """Restore state from authoritative Home Assistant Store. Returns True if Store had data."""
         if self.hass is None:
-            return
+            return False
         data = await self._get_state_store().async_load()
         if not isinstance(data, dict):
-            return
-
-        now = dt_util.utcnow()
-
-        temp_hist = self._parse_iso_history(data.get("temp_history"), now - timedelta(minutes=15))
-        if temp_hist:
-            self._temp_history = temp_hist
-
-        outdoor_hist = self._parse_iso_history(data.get("outdoor_history_24h"), now - timedelta(hours=24))
-        if outdoor_hist:
-            self._outdoor_history_24h = outdoor_hist
-
-        weather_curve = self._parse_iso_history(
-            data.get("weather_forecast_curve"), now - timedelta(hours=1)
-        )
-        if weather_curve:
-            self._weather_forecast_curve = weather_curve
-
-        for attr_name, key, caster in (
-            ("_heat_loss_samples_count", "heat_loss_samples_count", int),
-            ("_heat_loss_measured_wk", "heat_loss_measured_wk", float),
-            ("_dead_time_samples_count", "dead_time_samples_count", int),
-            ("_dead_time_measured_hours", "dead_time_measured_hours", float),
-            ("_window_open", "window_open", bool),
-            ("_was_window_open", "was_window_open", bool),
-            ("_consecutive_actuator_failures", "consecutive_actuator_failures", int),
-        ):
-            val = data.get(key)
-            if val is not None:
-                try:
-                    setattr(self, attr_name, caster(val))
-                except (ValueError, TypeError):
-                    pass
-
-        raw_fault = data.get("fault_latched")
-        if isinstance(raw_fault, str) and raw_fault:
-            self._fault_latched = raw_fault
-
-        for attr_name, key in (
-            ("_last_state_change", "last_state_change"),
-            ("_cycle_start_time", "cycle_start_time"),
-            ("_cur_temp_ts", "cur_temp_ts"),
-            ("_outdoor_temp_ts", "outdoor_temp_ts"),
-            ("_last_heat_loss_sample_ts", "last_heat_loss_sample_ts"),
-            ("_last_energy_tick_ts", "last_energy_tick_ts"),
-            ("_weather_forecast_cache_ts", "weather_forecast_cache_ts"),
-            ("_window_open_time", "window_open_time"),
-            ("_window_recovery_until", "window_recovery_until"),
-        ):
-            raw_ts = data.get(key)
-            if raw_ts is not None:
-                try:
-                    parsed_ts = datetime.fromisoformat(str(raw_ts))
-                    if parsed_ts.tzinfo is None:
-                        parsed_ts = parsed_ts.replace(tzinfo=UTC)
-                    setattr(self, attr_name, parsed_ts)
-                except (ValueError, TypeError):
-                    pass
-
-        if self._window_recovery_until is not None and now >= self._window_recovery_until:
-            self._window_recovery_until = None
-
-        if isinstance(data.get("active_model_state"), dict):
-            self._active_model.restore_state(data["active_model_state"])
-        elif any(
-            k in data
-            for k in (
-                "filtered_temp",
-                "slab_energy_pulses",
-                "projection_history",
-                "model_error_history",
-            )
-        ):
-            # Seamless migration from pre-v0.9 top-level Gamma1D persistence
-            self._active_model.restore_state(data)
-
-        restored_snap = self._active_model.update(
-            ModelObservation(
-                now_utc=now,
-                room_temp=None,
-                outdoor_temp=None,
-                heater_active=False,
-            )
-        )
-        self._apply_model_snapshot(restored_snap)
-
-        shadow_states = data.get("shadow_models_state")
-        if isinstance(shadow_states, dict):
-            for mid, smodel in self._shadow_models.items():
-                if isinstance(shadow_states.get(mid), dict):
-                    smodel.restore_state(shadow_states[mid])
-
-        today_str = str(dt_util.now().date())
-        if data.get("counters_date") == today_str:
-            if data.get("cycles_today") is not None:
-                try:
-                    self._cycles_today = int(data["cycles_today"])
-                except (ValueError, TypeError):
-                    pass
-            if data.get("hours_run_today") is not None:
-                try:
-                    self._hours_run_today = float(data["hours_run_today"])
-                except (ValueError, TypeError):
-                    pass
-
-        stored_start_key = data.get("cycle_start_decision_key")
-        self._cycle_start_decision_key = stored_start_key if isinstance(stored_start_key, str) else None
-
-        if data.get("cumulative_injected_kwh") is not None:
-            try:
-                self._cumulative_injected_kwh = max(0.0, float(data["cumulative_injected_kwh"]))
-            except (ValueError, TypeError):
-                pass
-        if isinstance(data.get("energy_balance_history"), list):
-            restored_eb: list[tuple[datetime, float, float, float]] = []
-            for item in data["energy_balance_history"]:
-                if isinstance(item, list) and len(item) == 4:
-                    ts = dt_util.parse_datetime(str(item[0]))
-                    if ts is not None:
-                        try:
-                            restored_eb.append((ts, float(item[1]), float(item[2]), float(item[3])))
-                        except (ValueError, TypeError):
-                            pass
-            self._energy_balance_history = restored_eb[-28:]
-        if data.get("last_window_open_ts"):
-            parsed_w_ts = dt_util.parse_datetime(str(data["last_window_open_ts"]))
-            if parsed_w_ts is not None:
-                self._last_window_open_ts = parsed_w_ts
-        if data.get("last_stop_time"):
-            parsed_stop = dt_util.parse_datetime(str(data["last_stop_time"]))
-            if parsed_stop is not None:
-                self._last_stop_time = parsed_stop
-        stored_stop_key = data.get("last_stop_decision_key")
-        self._last_stop_decision_key = stored_stop_key if isinstance(stored_stop_key, str) else None
-        if "cycle_started_from_rest" in data:
-            self._cycle_started_from_rest = bool(data["cycle_started_from_rest"])
-
-        stored_fsm = data.get("fsm_state")
-        if stored_fsm in [FSM_IDLE, FSM_WAITING_MIN_OFF, FSM_RUNNING_MIN_LOCK, FSM_RUNNING_NORMAL]:
-            self._reconcile_restored_fsm(stored_fsm, now)
+            return False
+        apply_persisted_store(self, data, dt_util.utcnow())
+        return True
 
     def _reconcile_restored_fsm(self, restored_fsm: str, now: datetime) -> None:
         """Safely restore FSM state across restarts/reloads while preserving Danfoss 30-min runtime lock."""
@@ -896,87 +704,15 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             self._simulated_heater_state = False
 
     async def async_added_to_hass(self) -> None:
-        """Register event listeners and restore previous state."""
+        """Register event listeners and restore state from Store (with one-time RestoreEntity migration)."""
         await super().async_added_to_hass()
 
-        # Restore previous state
-        if old_state := await self.async_get_last_state():
-            if old_target := old_state.attributes.get(ATTR_TEMPERATURE):
-                try:
-                    self._target_temp = float(old_target)
-                except ValueError:
-                    pass
-            if old_state.state in [HVACMode.HEAT, HVACMode.OFF]:
-                self._hvac_mode = HVACMode(old_state.state)
-
-            old_attrs = old_state.attributes
-            restored_fsm = old_attrs.get("fsm_state", FSM_IDLE)
-            self._reconcile_restored_fsm(restored_fsm, dt_util.utcnow())
-
-            saved_date = old_attrs.get(ATTR_COUNTERS_DATE)
-            today_str = str(dt_util.now().date())
-            if saved_date == today_str:
-                self._cycles_today = old_attrs.get("compressor_cycles_today", 0)
-                self._hours_run_today = old_attrs.get("heating_hours_done_today", 0.0)
-            else:
-                self._cycles_today = 0
-                self._hours_run_today = 0.0
-            if "temp_derivative_hourly" in old_attrs and old_attrs["temp_derivative_hourly"] is not None:
-                try:
-                    self._temp_derivative = float(old_attrs["temp_derivative_hourly"])
-                    self._derivative_smooth = self._temp_derivative
-                except (ValueError, TypeError):
-                    pass
-            if "temp_projected_ahead" in old_attrs and old_attrs["temp_projected_ahead"] is not None:
-                try:
-                    self._temp_projected = float(old_attrs["temp_projected_ahead"])
-                except (ValueError, TypeError):
-                    pass
-            if "heat_loss_measured_wk" in old_attrs and old_attrs["heat_loss_measured_wk"] is not None:
-                try:
-                    self._heat_loss_measured_wk = float(old_attrs["heat_loss_measured_wk"])
-                except (ValueError, TypeError):
-                    pass
-            if "heat_loss_samples_count" in old_attrs and old_attrs["heat_loss_samples_count"] is not None:
-                try:
-                    self._heat_loss_samples_count = int(old_attrs["heat_loss_samples_count"])
-                except (ValueError, TypeError):
-                    pass
-            if "dead_time_measured_hours" in old_attrs and old_attrs["dead_time_measured_hours"] is not None:
-                try:
-                    self._dead_time_measured_hours = float(old_attrs["dead_time_measured_hours"])
-                except (ValueError, TypeError):
-                    pass
-            if "dead_time_samples_count" in old_attrs and old_attrs["dead_time_samples_count"] is not None:
-                try:
-                    self._dead_time_samples_count = int(old_attrs["dead_time_samples_count"])
-                except (ValueError, TypeError):
-                    pass
-            if "model_error" in old_attrs and old_attrs["model_error"] is not None:
-                try:
-                    self._model_error = float(old_attrs["model_error"])
-                except (ValueError, TypeError):
-                    pass
-            if "model_error_rms" in old_attrs and old_attrs["model_error_rms"] is not None:
-                try:
-                    self._model_error_rms = float(old_attrs["model_error_rms"])
-                except (ValueError, TypeError):
-                    pass
-            if old_preset := old_attrs.get("preset_mode"):
-                if old_preset == PRESET_AUTO and self._schedule_entity:
-                    self._preset_mode = PRESET_AUTO
-                elif old_preset in [PRESET_COMFORT, PRESET_ECO, PRESET_AWAY, PRESET_NONE]:
-                    self._preset_mode = old_preset
-                elif not self._schedule_entity and self._preset_mode == PRESET_AUTO:
-                    self._preset_mode = PRESET_COMFORT
-            if old_comfort := old_attrs.get("comfort_temp"):
-                try:
-                    self._comfort_temp = float(old_comfort)
-                except (ValueError, TypeError):
-                    pass
-
-        # Restore internal histories and observer state from self-contained HA Store
-        await self._async_restore_persisted_store()
+        # Single source of truth: restore from Store first; migrate from RestoreEntity only if Store is empty
+        restored_from_store = await self._async_restore_persisted_store()
+        if not restored_from_store:
+            if old_state := await self.async_get_last_state():
+                migrate_from_restore_entity_state(self, old_state, dt_util.utcnow())
+                self._schedule_state_save()
 
         # Flush internal state on Home Assistant shutdown
         self.async_on_remove(
@@ -1409,14 +1145,30 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
     @callback
     def _async_observed_heater_changed(self, event) -> None:
-        """Passive listener for observed heater state in Shadow / Digital Twin Mode."""
+        """Track observed heater start/stop edges in Shadow / Digital Twin Mode."""
         new_state = event.data.get("new_state")
-        if new_state is not None:
-            _LOGGER.debug(
-                "[SHADOW OBSERVER] Observed heater %s changed to %s",
-                self._observed_heater,
-                new_state.state,
+        if new_state is None:
+            return
+        now = dt_util.utcnow()
+        is_active = new_state.state in ("on", "heating")
+        _LOGGER.debug(
+            "[SHADOW OBSERVER] Observed heater %s changed to %s",
+            self._observed_heater,
+            new_state.state,
+        )
+        if is_active and self._observed_cycle_start_time is None:
+            required_rest_sec = 2.0 * self._effective_dead_time * 3600.0
+            self._observed_cycle_started_from_rest = (
+                self._observed_last_stop_time is None
+                or (now - self._observed_last_stop_time).total_seconds() >= required_rest_sec
             )
+            self._observed_cycle_start_time = now
+            self._observed_heating_start_derivative = self._derivative_smooth
+        elif not is_active and self._observed_cycle_start_time is not None:
+            self._observed_last_stop_time = now
+            self._observed_cycle_start_time = None
+            self._observed_cycle_started_from_rest = False
+            self._observed_heating_start_derivative = None
 
     @callback
     def _async_heater_entity_changed(self, event) -> None:
@@ -1667,10 +1419,10 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                 err,
             )
 
-    async def _async_build_hourly_demand_curve(self, now_utc: datetime) -> tuple[list[float], str]:
-        """Build 24h hourly thermal demand curve (kW per hour) using strict 3-tier fallback cascade."""
+    async def _async_refresh_weather_tier(self, now_utc: datetime) -> str:
+        """Refresh 24h weather forecast curve and resolve the active 3-tier weather fallback tier."""
         forecast_curve = await self._async_get_weather_hourly_forecast(now_utc)
-        curve_kw, tier, avg_ext, outage_active = build_hourly_demand_curve(
+        _curve_kw, tier, avg_ext, outage_active = build_hourly_demand_curve(
             target_temp=self._target_temp,
             effective_heat_loss_wk=self._effective_heat_loss,
             effective_capacity_kwh_k=self._effective_thermal_capacity_kwh_k(),
@@ -1682,16 +1434,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         )
         self._forecast_outdoor_temp_24h = avg_ext
         self._weather_outage_fallback_active = outage_active
-        if tier == DEMAND_CURVE_TIER_WEATHER_API and forecast_curve:
-            temps = [val for _, val in forecast_curve]
-            while len(temps) < 24:
-                temps.append(temps[-1])
-            self._last_hourly_outdoor_temps: list[float] | None = temps[:24]
-        elif self._outdoor_temp is not None and not self._outdoor_sensor_stale:
-            self._last_hourly_outdoor_temps = [float(self._outdoor_temp)] * 24
-        else:
-            self._last_hourly_outdoor_temps = None
-        return curve_kw, tier
+        return tier
 
     @staticmethod
     def _integrate_demand_curve_kwh(curve_kw: list[float], hours: float) -> float:
@@ -1876,12 +1619,13 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             return
 
         # Update FSM state transitions based on elapsed lock durations
-        elapsed = (now_utc - self._last_state_change).total_seconds()
-        if self._fsm_state == FSM_RUNNING_MIN_LOCK and elapsed >= self._min_cycle_duration.total_seconds():
-            self._fsm_state = FSM_RUNNING_NORMAL
-
-        if self._fsm_state == FSM_WAITING_MIN_OFF and elapsed >= self._min_off_duration.total_seconds():
-            self._fsm_state = FSM_IDLE
+        self._fsm_state, _ = advance_fsm_timers(
+            fsm_state=self._fsm_state,
+            last_state_change=self._last_state_change,
+            now=now_utc,
+            min_cycle_duration=self._min_cycle_duration,
+            min_off_duration=self._min_off_duration,
+        )
 
         if self._fault_latched is not None:
             self._decision_key = self._fault_latched
@@ -1917,18 +1661,13 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                     self._outdoor_sensor_stale = True
 
         # 1. Evaluate effective dead time theta (only for models supporting online calibration)
-        self._effective_dead_time = self._dead_time
-        if (
-            self._active_model.supports_online_calibration
-            and self._auto_calibrate_dead_time
-            and self._dead_time_measured_hours is not None
-            and self._dead_time_samples_count >= DEAD_TIME_MIN_SAMPLES
-        ):
-            min_d = round((1.0 - DEAD_TIME_MAX_DEVIATION) * self._dead_time, 2)
-            max_d = round((1.0 + DEAD_TIME_MAX_DEVIATION) * self._dead_time, 2)
-            self._effective_dead_time = round(
-                max(min_d, min(max_d, self._dead_time_measured_hours)), 2
-            )
+        self._effective_dead_time = compute_effective_dead_time(
+            base_dead_time=self._dead_time,
+            supports_online_calibration=self._active_model.supports_online_calibration,
+            auto_calibrate_dead_time=self._auto_calibrate_dead_time,
+            measured_hours=self._dead_time_measured_hours,
+            samples_count=self._dead_time_samples_count,
+        )
 
         # 2. Sync Mode A/B calibration and update state observer / trajectory projection
         self._active_model.sync_calibration(
@@ -1942,25 +1681,13 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
         # 4. Mode B Soft Self-Adaptation: only for models supporting online calibration
         if self._active_model.supports_online_calibration:
-            self._effective_heat_loss = self._heat_loss
-            if (
-                self._auto_calibrate_heat_loss
-                and self._heat_loss_measured_wk is not None
-                and self._heat_loss_samples_count >= AUTO_CALIBRATE_MIN_SAMPLES
-            ):
-                if self._heat_loss_samples_count >= self._heat_loss_confidence_samples:
-                    # Enforce realistic lower bound (>= 50% of configured baseline H, and >= MIN_HEAT_LOSS_WK)
-                    min_h_floor = max(MIN_HEAT_LOSS_WK, round(MIN_HEAT_LOSS_RATIO * self._heat_loss, 1))
-                    self._effective_heat_loss = round(
-                        max(min_h_floor, self._heat_loss_measured_wk), 1
-                    )
-                else:
-                    # Soft progressive adaptation (clamped within +/-20% of baseline)
-                    min_h = round((1.0 - AUTO_CALIBRATE_MAX_DEVIATION) * self._heat_loss, 1)
-                    max_h = round((1.0 + AUTO_CALIBRATE_MAX_DEVIATION) * self._heat_loss, 1)
-                    self._effective_heat_loss = round(
-                        max(min_h, min(max_h, self._heat_loss_measured_wk)), 1
-                    )
+            self._effective_heat_loss = compute_effective_heat_loss(
+                base_heat_loss=self._heat_loss,
+                auto_calibrate_heat_loss=self._auto_calibrate_heat_loss,
+                measured_wk=self._heat_loss_measured_wk,
+                samples_count=self._heat_loss_samples_count,
+                confidence_samples=self._heat_loss_confidence_samples,
+            )
             self._active_model.sync_calibration(
                 effective_heat_loss_wk=self._effective_heat_loss,
                 effective_dead_time_hours=self._effective_dead_time,
@@ -1977,7 +1704,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         self._record_slab_energy_pulse(now_utc)
 
         # 7. Refresh 24h weather forecast curve & optional weekly schedule
-        _hourly_curve_kw, self._demand_curve_tier = await self._async_build_hourly_demand_curve(now_utc)
+        self._demand_curve_tier = await self._async_refresh_weather_tier(now_utc)
         target_temp_fn = None
         if self._schedule_entity:
             await self._async_refresh_schedule(now_utc)
@@ -2114,82 +1841,60 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             and self._outdoor_temp is not None
             and not self._outdoor_sensor_stale
         ):
-            eb_cutoff = now_utc - timedelta(hours=26)
-            self._energy_balance_history = [
-                entry for entry in self._energy_balance_history if entry[0] >= eb_cutoff
-            ]
-            if (
-                not self._energy_balance_history
-                or (now_utc - self._energy_balance_history[-1][0]).total_seconds() >= 3600.0
-            ):
-                self._energy_balance_history.append(
-                    (
-                        now_utc,
-                        round(self._cumulative_injected_kwh, 4),
-                        float(self._cur_temp),
-                        float(self._outdoor_temp),
-                    )
-                )
-
-            sample_throttled = (
-                self._last_heat_loss_sample_ts is not None
-                and (now_utc - self._last_heat_loss_sample_ts).total_seconds() < 3600.0
+            (
+                self._energy_balance_history,
+                self._heat_loss_measured_wk,
+                self._heat_loss_samples_count,
+                self._last_heat_loss_sample_ts,
+                updated,
+            ) = evaluate_mode_a_heat_loss_sample(
+                now_utc=now_utc,
+                energy_balance_history=self._energy_balance_history,
+                cumulative_injected_kwh=self._cumulative_injected_kwh,
+                cur_temp=self._cur_temp,
+                outdoor_temp=self._outdoor_temp,
+                effective_capacity_kwh_k=self._effective_thermal_capacity_kwh_k(),
+                window_open=self._window_open,
+                last_window_open_ts=self._last_window_open_ts,
+                last_sample_ts=self._last_heat_loss_sample_ts,
+                measured_wk=self._heat_loss_measured_wk,
+                samples_count=self._heat_loss_samples_count,
             )
-            if not sample_throttled and len(self._energy_balance_history) >= 20:
-                oldest_ts, oldest_kwh, oldest_tin, _ = self._energy_balance_history[0]
-                newest_ts, newest_kwh, newest_tin, _ = self._energy_balance_history[-1]
-                dt_span_h = (newest_ts - oldest_ts).total_seconds() / 3600.0
-                # Reject windows contaminated by a ventilation event (extra heat loss
-                # unrelated to the building envelope would inflate H).
-                window_contaminated = (
-                    self._window_open
-                    or (self._last_window_open_ts is not None and self._last_window_open_ts >= oldest_ts)
-                )
-                if dt_span_h >= 20.0 and not window_contaminated:
-                    e_total_kwh = max(0.0, newest_kwh - oldest_kwh)
-                    avg_delta_t = sum(
-                        ti - to for _, _, ti, to in self._energy_balance_history
-                    ) / len(self._energy_balance_history)
-                    if e_total_kwh > 0.0 and avg_delta_t >= 5.0:
-                        c_eff_kwh_k = self._effective_thermal_capacity_kwh_k()
-                        delta_t_room = newest_tin - oldest_tin
-                        net_loss_kwh = e_total_kwh - (c_eff_kwh_k * delta_t_room)
-                        if net_loss_kwh > 0.0:
-                            sample_ua = (net_loss_kwh * 1000.0) / (dt_span_h * avg_delta_t)
-                            if MIN_HEAT_LOSS_WK <= sample_ua <= MAX_HEAT_LOSS_WK:
-                                if self._heat_loss_measured_wk is None:
-                                    self._heat_loss_measured_wk = round(sample_ua, 1)
-                                else:
-                                    self._heat_loss_measured_wk = round(
-                                        (1.0 - HEAT_LOSS_SAMPLE_EMA_WEIGHT) * self._heat_loss_measured_wk
-                                        + HEAT_LOSS_SAMPLE_EMA_WEIGHT * sample_ua,
-                                        1,
-                                    )
-                                self._heat_loss_samples_count += 1
-                                self._last_heat_loss_sample_ts = now_utc
-                                self._schedule_state_save()
+            if updated:
+                self._schedule_state_save()
 
         # 9. Experimental identification of slab transport dead time theta (inflection point)
-        # Only accept samples from cycles started after a relaxed slab (>= 2 * theta rest) with no solar gain.
-        if (
-            self._is_calibration_heater_active()
-            and self._cycle_start_time
-            and self._cycle_started_from_rest
-            and self._heating_start_derivative is not None
-            and self._heating_start_derivative <= 0.0
-        ):
-            if self._derivative_smooth >= 0.05:
-                # Slope reversed from cooling/flat to active warming: heat wave has traversed the slab
-                measured_theta = (now_utc - self._cycle_start_time).total_seconds() / 3600.0
-                if 0.5 <= measured_theta <= 5.0:
-                    if self._dead_time_measured_hours is None:
-                        self._dead_time_measured_hours = round(measured_theta, 2)
-                    else:
-                        self._dead_time_measured_hours = round(
-                            0.90 * self._dead_time_measured_hours + 0.10 * measured_theta, 2
-                        )
-                    self._dead_time_samples_count += 1
-                self._heating_start_derivative = None  # Measure once per cycle
+        if self._is_calibration_heater_active():
+            use_observed = bool(self._dry_run and self._observed_heater)
+            dt_start = self._observed_cycle_start_time if use_observed else self._cycle_start_time
+            dt_from_rest = (
+                self._observed_cycle_started_from_rest
+                if use_observed
+                else self._cycle_started_from_rest
+            )
+            dt_start_deriv = (
+                self._observed_heating_start_derivative
+                if use_observed
+                else self._heating_start_derivative
+            )
+            (
+                self._dead_time_measured_hours,
+                self._dead_time_samples_count,
+                consumed,
+            ) = evaluate_dead_time_inflection(
+                now_utc=now_utc,
+                cycle_start_time=dt_start,
+                cycle_started_from_rest=dt_from_rest,
+                heating_start_derivative=dt_start_deriv,
+                derivative_smooth=self._derivative_smooth,
+                measured_hours=self._dead_time_measured_hours,
+                samples_count=self._dead_time_samples_count,
+            )
+            if consumed:
+                if use_observed:
+                    self._observed_heating_start_derivative = None
+                else:
+                    self._heating_start_derivative = None
 
         # 10. Next transition time estimation (v0.3.1)
         self._update_next_transition_estimate(now_utc)
@@ -2528,19 +2233,22 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
                     _LOGGER.error("Failed to turn on heater entity %s: %s", self._heater_entity, err)
                     return
 
-        required_rest_sec = 2.0 * self._effective_dead_time * 3600.0
-        self._cycle_started_from_rest = (
-            self._last_stop_time is None
-            or (now - self._last_stop_time).total_seconds() >= required_rest_sec
+        tx = transition_on_start(
+            now=now,
+            last_stop_time=self._last_stop_time,
+            effective_dead_time_hours=self._effective_dead_time,
+            cycles_today=self._cycles_today,
+            decision_key=self._decision_key,
         )
-        self._fsm_state = FSM_RUNNING_MIN_LOCK
-        self._last_state_change = now
-        self._cycle_start_time = now
-        self._cycle_start_decision_key = self._decision_key
+        self._fsm_state = tx["fsm_state"]
+        self._last_state_change = tx["last_state_change"]
+        self._cycle_start_time = tx["cycle_start_time"]
+        self._cycle_start_decision_key = tx["cycle_start_decision_key"]
+        self._cycle_started_from_rest = tx["cycle_started_from_rest"]
+        self._cycles_today = tx["cycles_today"]
         self._last_energy_tick_ts = now
         self._heating_start_derivative = self._derivative_smooth
         self._hvac_action = HVACAction.HEATING
-        self._cycles_today += 1
         if not self._dry_run:
             shared = self._get_shared_startup_state()
             if shared is not None:
@@ -2635,21 +2343,25 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
 
         if self._cycle_start_time:
             self._record_slab_energy_pulse(now)
-            run_sec = (now - self._cycle_start_time).total_seconds()
-            effective_start = max(self._cycle_start_time, self._today_start_utc(now))
-            run_sec_today = max(0.0, (now - effective_start).total_seconds())
-            self._hours_run_today += run_sec_today / 3600.0
-            if run_sec >= 300.0:
-                self._consecutive_actuator_failures = 0
-            self._cycle_start_time = None
             self._last_energy_tick_ts = None
 
-        self._fsm_state = FSM_WAITING_MIN_OFF
-        self._last_state_change = now
-        self._last_stop_time = now
-        self._last_stop_decision_key = self._decision_key
-        self._cycle_started_from_rest = False
-        self._cycle_start_decision_key = None
+        tx = transition_on_stop(
+            now=now,
+            cycle_start_time=self._cycle_start_time,
+            today_start_utc=self._today_start_utc(now),
+            hours_run_today=self._hours_run_today,
+            consecutive_actuator_failures=self._consecutive_actuator_failures,
+            decision_key=self._decision_key,
+        )
+        self._fsm_state = tx["fsm_state"]
+        self._last_state_change = tx["last_state_change"]
+        self._last_stop_time = tx["last_stop_time"]
+        self._last_stop_decision_key = tx["last_stop_decision_key"]
+        self._cycle_start_time = tx["cycle_start_time"]
+        self._cycle_started_from_rest = tx["cycle_started_from_rest"]
+        self._cycle_start_decision_key = tx["cycle_start_decision_key"]
+        self._hours_run_today = tx["hours_run_today"]
+        self._consecutive_actuator_failures = tx["consecutive_actuator_failures"]
         self._hvac_action = HVACAction.IDLE
         self._schedule_state_save()
         self._thermal_runaway_start_time = None

@@ -266,3 +266,103 @@ def test_rc2_hardening_bounded_slab_init_large_dt_and_corrupted_restore():
     assert m_bad._t_room_est is None
     assert len(m_bad._projection_history) == 1
     assert m_bad._free_gain_w == 0.0
+
+
+def test_rc2_edge_cases_zero_params_persistent_none_outdoor_and_extreme_room_temp():
+    """Rc2NodeModel must clamp <=0 params, survive persistent outdoor_temp=None, and bound extreme room_temp."""
+    import math
+
+    t0 = datetime(2026, 12, 1, 8, 0, 0, tzinfo=UTC)
+
+    # 1. Parameters <= 0 must be clamped cleanly to class minimums (no ZeroDivisionError or NaN)
+    m_min = Rc2NodeModel(p_chauffe=0.0, a=-1.0, b=0.0, k_ext=0.0, power_watts=0.0, heat_loss_wk=0.0)
+    assert m_min._p_chauffe == Rc2NodeModel.MIN_P_CHAUFFE
+    assert m_min._a == Rc2NodeModel.MIN_A
+    assert m_min._b == Rc2NodeModel.MIN_B
+    assert m_min._k_ext == Rc2NodeModel.MIN_K_EXT
+    snap_min = m_min.update(ModelObservation(now_utc=t0, room_temp=20.0, outdoor_temp=5.0, heater_active=True))
+    assert snap_min.filtered_temp is not None and math.isfinite(snap_min.filtered_temp)
+
+    # 2. Persistent outdoor_temp=None across multiple ticks -> finite state, heat_loss_power_w stays None
+    m_no_out = Rc2NodeModel()
+    for step in range(6):
+        snap = m_no_out.update(
+            ModelObservation(
+                now_utc=t0 + timedelta(minutes=15 * step),
+                room_temp=19.5 - 0.05 * step,
+                outdoor_temp=None,
+                heater_active=False,
+            )
+        )
+        assert snap.filtered_temp is not None and math.isfinite(snap.filtered_temp)
+        assert snap.heat_loss_power_w is None
+        assert snap.residual_power_w is None
+
+    # 3. Extreme room_temp spikes (-50°C and +100°C) -> derivative and free_gain stay bounded and finite
+    m_ext = Rc2NodeModel()
+    m_ext.update(ModelObservation(now_utc=t0, room_temp=20.0, outdoor_temp=5.0, heater_active=False))
+    for i, bad_temp in enumerate((-50.0, 100.0), start=1):
+        snap = m_ext.update(
+            ModelObservation(
+                now_utc=t0 + timedelta(minutes=10 * i),
+                room_temp=bad_temp,
+                outdoor_temp=5.0,
+                heater_active=False,
+            )
+        )
+        assert snap.derivative_hourly is not None
+        assert -2.5 <= snap.derivative_hourly <= 2.5
+        assert snap.free_gain_w is not None
+        assert -300.0 <= snap.free_gain_w <= 1500.0
+
+
+def test_dry_run_observed_heater_tracks_dead_time_inflection():
+    """In dry-run with observed_heater, dead-time identification must track observed_heater off->on edges."""
+    async def _test():
+        hass = _make_hass()
+        t0 = datetime(2026, 12, 1, 6, 0, 0, tzinfo=UTC)
+        cfg = {
+            CONF_NAME: "DryRun DeadTime",
+            CONF_TARGET_SENSOR: "sensor.room",
+            CONF_OUTDOOR_SENSOR: "sensor.ext",
+            CONF_HEATER: "input_boolean.sim_relay",
+            CONF_OBSERVED_HEATER: "switch.real_pac",
+            CONF_POWER_WATTS: 6000.0,
+            CONF_HEAT_LOSS: 120.0,
+            CONF_THERMAL_CAPACITY: 8.0,
+            CONF_DEAD_TIME: 2.0,
+            CONF_DRY_RUN: True,
+        }
+        t = PwmFloorHeatingThermostat(hass, cfg)
+        t._hvac_mode = HVACMode.HEAT
+        t._cur_temp = 19.0
+        t._target_temp = 19.0
+        t._outdoor_temp = 2.0
+        t._cur_temp_ts = t0
+        t._derivative_smooth = -0.10
+
+        # Real observed heater turns ON at t0 (simulated FSM remains IDLE)
+        ev_on = MagicMock()
+        ev_on.data = {"new_state": MagicMock(state="on")}
+        with patch("homeassistant.util.dt.utcnow", return_value=t0):
+            t._async_observed_heater_changed(ev_on)
+
+        assert t._observed_cycle_start_time == t0
+        assert t._observed_cycle_started_from_rest is True
+        assert t._observed_heating_start_derivative == -0.10
+
+        # 2.0h later, observed heater is still ON and room slope inflects past +0.05°C/h
+        t_inflect = t0 + timedelta(hours=2)
+        t._cur_temp_ts = t_inflect
+        t._derivative_smooth = 0.08
+        t._observer_last_update = t_inflect
+        obs_on = MagicMock(state="on")
+        hass.states.get.side_effect = lambda eid: obs_on if eid == "switch.real_pac" else None
+
+        with patch("homeassistant.util.dt.utcnow", return_value=t_inflect):
+            await t._async_control_heating(now=t_inflect)
+
+        assert t._dead_time_samples_count == 1
+        assert pytest.approx(t._dead_time_measured_hours, rel=1e-2) == 2.0
+
+    asyncio.run(_test())

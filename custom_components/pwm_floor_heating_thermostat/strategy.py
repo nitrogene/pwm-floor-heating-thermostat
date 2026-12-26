@@ -30,6 +30,19 @@ from .const import (
     PEAK_DIFFUSION_PAUSE_MAX_MINUTES,
 )
 
+# Named strategy thresholds (single source of truth for rule tuning and readability)
+DEFAULT_FALLBACK_MODEL_RMS = 0.10
+OFF_PEAK_CEILING_PROJECTED_MARGIN_C = 0.2
+OFF_PEAK_MIN_WINDOW_HOURS = 0.25
+OFF_PEAK_MAX_WINDOW_HOURS = 12.0
+OFF_PEAK_FREE_COAST_DIP_MARGIN_C = 0.8
+OFF_PEAK_TAIL_REBOUND_HOURS = 0.75
+PEAK_MIN_HOURS_BEFORE_HC = 0.5
+OVERSHOOT_REARM_HYSTERESIS_C = 0.3
+OVERSHOOT_CURRENT_CUTOFF_C = 0.6
+OVERSHOOT_PROJECTED_CUTOFF_C = 0.8
+THERMAL_RUNAWAY_DURATION_SECONDS = 1800
+
 
 @dataclass(frozen=True, slots=True)
 class StrategyContext:
@@ -102,7 +115,7 @@ def _plan_off_peak_start(
     Returns (free_coast_ok, target_start_utc, needed_run_hours).
     """
     remaining_h = (t_hc_end - now_utc).total_seconds() / 3600.0
-    sim_h = max(0.25, min(12.0, remaining_h))
+    sim_h = max(OFF_PEAK_MIN_WINDOW_HOURS, min(OFF_PEAK_MAX_WINDOW_HOURS, remaining_h))
     dt_min = 15.0
     dt_h = dt_min / 60.0
     n_steps = max(1, int(round(sim_h / dt_h)))
@@ -113,7 +126,7 @@ def _plan_off_peak_start(
     hc_ceiling_end = _tgt(sim_h) + off_peak_comfort_margin
 
     # Check free coast over at least 1.5 * dead_time so heat already in transit in the slab is seen
-    free_horizon_h = max(sim_h, min(12.0, effective_dead_time * 1.5))
+    free_horizon_h = max(sim_h, min(OFF_PEAK_MAX_WINDOW_HOURS, effective_dead_time * 1.5))
     traj_free_ext = predict_trajectory_fn(free_horizon_h, 0.0, dt_min)
     traj_free = traj_free_ext[:n_steps] if traj_free_ext else []
     if (
@@ -132,7 +145,7 @@ def _plan_off_peak_start(
 
     # If free coast dips far below scheduled comfort before the end of HC, start now
     if traj_free and any(
-        v < (_tgt((i + 1) * dt_h) - max(rule_b_threshold, 0.8))
+        v < (_tgt((i + 1) * dt_h) - max(rule_b_threshold, OFF_PEAK_FREE_COAST_DIP_MARGIN_C))
         for i, v in enumerate(traj_free)
     ):
         return False, now_utc, sim_h
@@ -161,7 +174,20 @@ def _plan_off_peak_start(
 
 
 def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
-    """Evaluate 100% trajectory-driven HC/HP comfort strategy and safety cutoffs."""
+    """Evaluate 100% trajectory-driven HC/HP comfort strategy and safety cutoffs.
+
+    Rule precedence (highest overrides lowest):
+      1. Thermal runaway cutoff (> threshold slope for >= THERMAL_RUNAWAY_DURATION_SECONDS)
+      2. Global maximum continuous run cap
+      3. Peak-hour top-up run cap & post-cap diffusion pause
+      4. Multi-zone stagger startup delay
+      5. Open window / ventilation suspension
+      6. Stale ambient sensor watchdog fail-safe
+      7. Hard ambient overshoot ceiling
+      8. Rule C soft overshoot cutoff + re-arm hysteresis
+      9. Rule 0 emergency comfort deficit bypass
+     10. Off-peak (HC) / Peak (HP) trajectory scheduling
+    """
     now_utc = ctx.now_utc
     should_heat = False
     decision_key = DECISION_IDLE
@@ -169,7 +195,7 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
     scheduled_off_peak_start: datetime | None = None
     runaway_start = ctx.thermal_runaway_start_time
 
-    effective_rms = ctx.model_error_rms if ctx.model_error_rms is not None else 0.10
+    effective_rms = ctx.model_error_rms if ctx.model_error_rms is not None else DEFAULT_FALLBACK_MODEL_RMS
     rule_b_threshold = min(
         MAX_RULE_B_THRESHOLD,
         max(ctx.rule_b_min_threshold, round(2.0 * effective_rms, 2)),
@@ -200,7 +226,8 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
             decision_set_this_tick = True
             hc_ceiling = ctx.target_temp + ctx.off_peak_comfort_margin
             if ctx.cur_temp >= hc_ceiling or (
-                proj_val >= (hc_ceiling + 0.2) and ctx.cur_temp >= ctx.target_temp
+                proj_val >= (hc_ceiling + OFF_PEAK_CEILING_PROJECTED_MARGIN_C)
+                and ctx.cur_temp >= ctx.target_temp
             ):
                 should_heat = False
                 decision_key = DECISION_OVERSHOOT_CUTOFF
@@ -221,7 +248,9 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
             elif (
                 ctx.predict_trajectory_fn is not None
                 and ctx.t_hc_end is not None
-                and 0.25 <= (ctx.t_hc_end - now_utc).total_seconds() / 3600.0 <= 12.0
+                and OFF_PEAK_MIN_WINDOW_HOURS
+                <= (ctx.t_hc_end - now_utc).total_seconds() / 3600.0
+                <= OFF_PEAK_MAX_WINDOW_HOURS
             ):
                 free_ok, target_start, needed_h = _plan_off_peak_start(
                     now_utc=now_utc,
@@ -237,7 +266,7 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 hc_tail_rebound = (
                     not is_running
                     and ctx.last_stop_decision_key == DECISION_ENERGY_BALANCE_SATISFIED
-                    and needed_h < 0.75
+                    and needed_h < OFF_PEAK_TAIL_REBOUND_HOURS
                     and error <= ctx.rule_b_min_threshold
                 )
                 if (free_ok and error <= ctx.rule_b_min_threshold) or hc_tail_rebound:
@@ -262,11 +291,13 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                             f"curr {ctx.cur_temp}°C, ceiling {round(hc_ceiling, 2)}°C)"
                         )
                     else:
+                        from homeassistant.util import dt as dt_util
+
                         should_heat = False
                         decision_key = DECISION_OFF_PEAK_DEFERRED
                         decision_reason = (
                             f"Off-peak charge deferred to end of window ({round(needed_h, 2)}h needed, "
-                            f"target start {target_start.astimezone().strftime('%H:%M')})"
+                            f"target start {dt_util.as_local(target_start).strftime('%H:%M')})"
                         )
             else:
                 # Fallback when no trajectory function or HC end timestamp is available
@@ -293,7 +324,7 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 ctx.predict_trajectory_fn is not None
                 and not ctx.in_recovery
                 and (error >= 0.0 or ctx.target_temp_fn is not None)
-                and ctx.hours_until_next_hc > 0.5
+                and ctx.hours_until_next_hc > PEAK_MIN_HOURS_BEFORE_HC
             ):
                 sim_h = min(ctx.hours_until_next_hc, max(ctx.effective_dead_time * 1.5, 3.0))
                 traj_free = ctx.predict_trajectory_fn(sim_h, 0.0, 15.0)
@@ -340,7 +371,9 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
             if trajectory_drop:
                 decision_set_this_tick = True
                 comfort_override = error >= ctx.comfort_safety_deficit
-                near_hc = ctx.hours_until_next_hc <= max(0.5, ctx.effective_dead_time * 0.5)
+                near_hc = ctx.hours_until_next_hc <= max(
+                    PEAK_MIN_HOURS_BEFORE_HC, ctx.effective_dead_time * 0.5
+                )
                 keep_running = is_running and (
                     projected_error > 0.0
                     or (max_free_deficit is not None and max_free_deficit > 0.0)
@@ -390,12 +423,12 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
         overshoot_rearm_hold = (
             not is_running
             and ctx.last_stop_decision_key == DECISION_OVERSHOOT_CUTOFF
-            and cutoff_error < -0.3
+            and cutoff_error < -OVERSHOOT_REARM_HYSTERESIS_C
             and not (error >= EMERGENCY_COMFORT_DEFICIT_OVERRIDE and not ctx.in_recovery)
         )
         if (
-            cutoff_error < -0.6
-            or (projected_error < -0.8 and ctx.cur_temp >= effective_cutoff_target)
+            cutoff_error < -OVERSHOOT_CURRENT_CUTOFF_C
+            or (projected_error < -OVERSHOOT_PROJECTED_CUTOFF_C and ctx.cur_temp >= effective_cutoff_target)
             or overshoot_rearm_hold
         ):
             should_heat = False
@@ -539,7 +572,7 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
         if ctx.derivative_smooth > ctx.thermal_runaway_derivative:
             if runaway_start is None:
                 runaway_start = now_utc
-            elif (now_utc - runaway_start).total_seconds() >= 1800:
+            elif (now_utc - runaway_start).total_seconds() >= THERMAL_RUNAWAY_DURATION_SECONDS:
                 should_heat = False
                 decision_key = DECISION_THERMAL_RUNAWAY
                 decision_reason = (
