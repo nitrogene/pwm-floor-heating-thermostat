@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.14.1] - 2026-12-26
+
+### Changed
+- **OptionsFlow Control Strategy UI (`config_flow.py`, `strings.json`, `translations/`)**:
+  - Split control strategy selection (`strategy_select`) and MPC tuning parameters (`strategy_params`) out of *Strategy & Presets* into a dedicated 2-step flow mirroring *Thermal Models Selection* (active dropdown + passive shadow checklist).
+  - Updated the options menu to 5 categories, keeping *Presets & Regulation* (`strategy`) focused on off-peak scheduling, target presets, comfort margins, and airing detection.
+  - Gated the MPC parameter section (`mpc_horizon_hours`, `mpc_peak_tariff_ratio`, `mpc_cycle_penalty`) so it is only shown when MPC is selected as active or shadow; otherwise saving completes directly from `strategy_select`.
+  - Kept full backward compatibility by mapping the UI `shadow_strategies` checklist to the existing `shadow_strategy_enabled` boolean option.
+
+### Tests
+- Updated `tests/test_config_flow.py` and `tests/test_mpc.py` to cover the 5-category menu and the `strategy_select` → `strategy_params` flow.
+
+---
+
 ## [0.14.0] - 2026-12-26
 
 ### Added

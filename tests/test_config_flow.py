@@ -180,6 +180,7 @@ def test_options_flow_shows_form():
         assert result["step_id"] == "init"
         assert result["menu_options"] == [
             "model_select",
+            "strategy_select",
             "strategy",
             "safeties",
             "wiring",

@@ -264,8 +264,8 @@ def test_shadow_strategy_sensor_registration_and_attributes() -> None:
     asyncio.run(_run())
 
 
-def test_options_flow_strategy_saves_mpc_and_shadow_settings() -> None:
-    """OptionsFlow strategy step exposes and persists MPC + shadow strategy fields."""
+def test_options_flow_strategy_select_saves_mpc_and_shadow_settings() -> None:
+    """OptionsFlow strategy_select mirrors model_select and gates MPC parameters."""
     import asyncio
 
     async def _run() -> None:
@@ -274,24 +274,55 @@ def test_options_flow_strategy_saves_mpc_and_shadow_settings() -> None:
         entry.options = {}
         flow = PwmFloorHeatingOptionsFlowHandler(entry)
 
-        form = await flow.async_step_strategy(None)
+        # Heuristic without shadow saves immediately without showing MPC params
+        form = await flow.async_step_strategy_select(None)
         assert form["type"] == "form"
-        assert form["step_id"] == "strategy"
+        assert form["step_id"] == "strategy_select"
 
-        result = await flow.async_step_strategy(
+        direct = await flow.async_step_strategy_select(
             {
-                CONF_CONTROL_STRATEGY: STRATEGY_MPC,
-                CONF_SHADOW_STRATEGY_ENABLED: True,
-                CONF_MPC_HORIZON_HOURS: 14.0,
-                CONF_MPC_PEAK_TARIFF_RATIO: 1.8,
-                CONF_MPC_CYCLE_PENALTY: 0.3,
+                CONF_CONTROL_STRATEGY: STRATEGY_HEURISTIC,
+                "shadow_strategies": [],
             }
         )
-        assert result["type"] == "create_entry"
-        assert result["data"][CONF_CONTROL_STRATEGY] == STRATEGY_MPC
-        assert result["data"][CONF_SHADOW_STRATEGY_ENABLED] is True
-        assert result["data"][CONF_MPC_HORIZON_HOURS] == 14.0
-        assert result["data"][CONF_MPC_PEAK_TARIFF_RATIO] == 1.8
-        assert result["data"][CONF_MPC_CYCLE_PENALTY] == 0.3
+        assert direct["type"] == "create_entry"
+        assert direct["data"][CONF_CONTROL_STRATEGY] == STRATEGY_HEURISTIC
+        assert direct["data"][CONF_SHADOW_STRATEGY_ENABLED] is False
+
+        # Heuristic with MPC shadow opens strategy_params form
+        params_form = await flow.async_step_strategy_select(
+            {
+                CONF_CONTROL_STRATEGY: STRATEGY_HEURISTIC,
+                "shadow_strategies": [STRATEGY_MPC],
+            }
+        )
+        assert params_form["type"] == "form"
+        assert params_form["step_id"] == "strategy_params"
+
+        result_shadow = await flow.async_step_strategy_params(
+            {
+                STRATEGY_MPC: {
+                    CONF_MPC_HORIZON_HOURS: 14.0,
+                    CONF_MPC_PEAK_TARIFF_RATIO: 1.8,
+                    CONF_MPC_CYCLE_PENALTY: 0.3,
+                }
+            }
+        )
+        assert result_shadow["type"] == "create_entry"
+        assert result_shadow["data"][CONF_CONTROL_STRATEGY] == STRATEGY_HEURISTIC
+        assert result_shadow["data"][CONF_SHADOW_STRATEGY_ENABLED] is True
+        assert result_shadow["data"][CONF_MPC_HORIZON_HOURS] == 14.0
+        assert result_shadow["data"][CONF_MPC_PEAK_TARIFF_RATIO] == 1.8
+        assert result_shadow["data"][CONF_MPC_CYCLE_PENALTY] == 0.3
+
+        # Active MPC opens strategy_params even without shadow selected
+        mpc_form = await flow.async_step_strategy_select(
+            {
+                CONF_CONTROL_STRATEGY: STRATEGY_MPC,
+                "shadow_strategies": [],
+            }
+        )
+        assert mpc_form["type"] == "form"
+        assert mpc_form["step_id"] == "strategy_params"
 
     asyncio.run(_run())

@@ -59,9 +59,32 @@
         "description": "Choose a configuration category to adjust.",
         "menu_options": {
           "model_select": "1. Thermal Models (Active & Shadow)",
-          "strategy": "2. Strategy & Presets (Off-Peak, Comfort, Airing)",
-          "safeties": "3. Compressor Safeties & Watchdogs",
-          "wiring": "4. Hardware Wiring & Simulation"
+          "strategy_select": "2. Control Strategies (Active & Shadow)",
+          "strategy": "3. Presets & Regulation (Off-Peak, Comfort, Airing)",
+          "safeties": "4. Compressor Safeties & Watchdogs",
+          "wiring": "5. Hardware Wiring & Simulation"
+        }
+      },
+      "strategy_select": {
+        "title": "Control Strategies Selection",
+        "description": "Choose the active control strategy driving regulation and optional passive shadow strategies.",
+        "data": {
+          "control_strategy": "Active Control Strategy",
+          "shadow_strategies": "Shadow Strategies (passive parallel evaluation)"
+        }
+      },
+      "strategy_params": {
+        "title": "Control Strategy Parameters",
+        "description": "Fine-tune the parameters of the selected control strategy.",
+        "sections": {
+          "mpc": {
+            "name": "Per-Zone Finite-Horizon MPC",
+            "data": {
+              "mpc_horizon_hours": "MPC Prediction Horizon (hours)",
+              "mpc_peak_tariff_ratio": "MPC Peak / Off-Peak Tariff Ratio",
+              "mpc_cycle_penalty": "MPC Compressor Startup Penalty"
+            }
+          }
         }
       },
       "model_select": {
@@ -97,14 +120,9 @@
         }
       },
       "strategy": {
-        "title": "Strategy & Presets",
-        "description": "Configure control strategy (Heuristic / MPC), off-peak scheduling, target presets, comfort margins, and airing detection.",
+        "title": "Presets & Regulation",
+        "description": "Configure off-peak scheduling, target presets, comfort margins, and airing detection.",
         "data": {
-          "control_strategy": "Control Strategy (Decision Brain)",
-          "shadow_strategy_enabled": "Shadow Strategy Comparison (evaluate alternative strategy passively)",
-          "mpc_horizon_hours": "MPC Prediction Horizon (hours)",
-          "mpc_peak_tariff_ratio": "MPC Peak / Off-Peak Tariff Ratio",
-          "mpc_cycle_penalty": "MPC Compressor Startup Penalty",
           "off_peak_start_entity": "Scheduled Off-Peak Start Time Entity (input_datetime / sensor)",
           "off_peak_end_entity": "Scheduled Off-Peak End Time Entity (input_datetime / sensor)",
           "off_peak_duration_hours": "Off-Peak Window Duration (hours)",
@@ -123,7 +141,6 @@
           "post_airing_recovery_tolerance": "Post-Airing Early-Exit Tolerance (°C)"
         },
         "data_description": {
-          "shadow_strategy_enabled": "Runs the other strategy (MPC if Heuristic is active, or Heuristic if MPC is active) in parallel with zero relay impact and exposes a diagnostic Shadow Strategy Decision sensor.",
           "post_airing_recovery_minutes": "Maximum delay (0 to disable) after window closure during which the thermal observer stays frozen so room air can passively re-equilibrate with walls and slab without triggering an unnecessary peak-hour heating cycle.",
           "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C)."
         }

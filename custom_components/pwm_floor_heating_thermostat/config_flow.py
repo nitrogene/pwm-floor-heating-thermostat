@@ -101,6 +101,8 @@ from .const import (
     DOMAIN,
     MODEL_GAMMA_1D,
     MODEL_RC_2NODE,
+    STRATEGY_HEURISTIC,
+    STRATEGY_MPC,
 )
 from .models import MODEL_REGISTRY
 from .models.rc_2node import Rc2NodeModel
@@ -506,10 +508,16 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> OptionsFlowResult:
-        """Show the 4-category options menu."""
+        """Show the 5-category options menu."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["model_select", "strategy", "safeties", "wiring"],
+            menu_options=[
+                "model_select",
+                "strategy_select",
+                "strategy",
+                "safeties",
+                "wiring",
+            ],
         )
 
     def _save_merged_options(self, updates: dict[str, Any]) -> OptionsFlowResult:
@@ -803,19 +811,38 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
             description_placeholders=description_placeholders,
         )
 
-    async def async_step_strategy(
+    async def async_step_strategy_select(
         self, user_input: dict[str, Any] | None = None
     ) -> OptionsFlowResult:
-        """Category 2: Comfort, Off-Peak Tariff, and Open-Window Strategy."""
-        if user_input is not None:
-            return self._save_merged_options(user_input)
-
+        """Category 2 (Step 1/2): Choose active control strategy and passive shadow strategy."""
         curr = {**self.config_entry.data, **self.config_entry.options}
+        if user_input is not None:
+            active = str(user_input.get(CONF_CONTROL_STRATEGY, DEFAULT_CONTROL_STRATEGY))
+            selected_shadows = list(user_input.get("shadow_strategies") or [])
+            other = STRATEGY_MPC if active == STRATEGY_HEURISTIC else STRATEGY_HEURISTIC
+            shadow_enabled = other in selected_shadows
+            choice = {
+                CONF_CONTROL_STRATEGY: active,
+                CONF_SHADOW_STRATEGY_ENABLED: shadow_enabled,
+            }
+            if active == STRATEGY_MPC or shadow_enabled:
+                self._pending_strategy_choice = choice
+                return await self.async_step_strategy_params()
+            return self._save_merged_options(choice)
+
+        active_default = str(curr.get(CONF_CONTROL_STRATEGY, DEFAULT_CONTROL_STRATEGY))
+        shadow_default: list[str] = []
+        if bool(curr.get(CONF_SHADOW_STRATEGY_ENABLED, False)):
+            other_default = (
+                STRATEGY_MPC if active_default == STRATEGY_HEURISTIC else STRATEGY_HEURISTIC
+            )
+            shadow_default = [other_default]
+
         schema = vol.Schema(
             {
-                vol.Required(
+                vol.Optional(
                     CONF_CONTROL_STRATEGY,
-                    default=curr.get(CONF_CONTROL_STRATEGY, DEFAULT_CONTROL_STRATEGY),
+                    default=active_default,
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(
                         options=AVAILABLE_CONTROL_STRATEGIES,
@@ -824,49 +851,93 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                     )
                 ),
                 vol.Optional(
-                    CONF_SHADOW_STRATEGY_ENABLED,
-                    default=bool(curr.get(CONF_SHADOW_STRATEGY_ENABLED, False)),
-                ): selector.BooleanSelector(),
-                vol.Required(
-                    CONF_MPC_HORIZON_HOURS,
-                    default=float(
-                        curr.get(CONF_MPC_HORIZON_HOURS, DEFAULT_MPC_HORIZON_HOURS)
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=6.0,
-                        max=24.0,
-                        step=1.0,
-                        unit_of_measurement="h",
-                        mode=selector.NumberSelectorMode.BOX,
+                    "shadow_strategies",
+                    default=shadow_default,
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_CONTROL_STRATEGIES,
+                        translation_key="control_strategy",
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.LIST,
                     )
                 ),
-                vol.Required(
-                    CONF_MPC_PEAK_TARIFF_RATIO,
-                    default=float(
-                        curr.get(CONF_MPC_PEAK_TARIFF_RATIO, DEFAULT_MPC_PEAK_TARIFF_RATIO)
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1.0,
-                        max=4.0,
-                        step=0.1,
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
+            }
+        )
+        return self.async_show_form(step_id="strategy_select", data_schema=schema)
+
+    async def async_step_strategy_params(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 2 (Step 2/2): Fine-tune MPC parameters when MPC is active or shadowed."""
+        curr = {**self.config_entry.data, **self.config_entry.options}
+        choice = getattr(self, "_pending_strategy_choice", {})
+        if user_input is not None:
+            flat_input: dict[str, Any] = {}
+            for key, val in user_input.items():
+                if isinstance(val, dict):
+                    flat_input.update(val)
+                else:
+                    flat_input[key] = val
+            return self._save_merged_options({**choice, **flat_input})
+
+        mpc_fields: dict[Any, Any] = {
+            vol.Required(
+                CONF_MPC_HORIZON_HOURS,
+                default=float(curr.get(CONF_MPC_HORIZON_HOURS, DEFAULT_MPC_HORIZON_HOURS)),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=6.0,
+                    max=24.0,
+                    step=1.0,
+                    unit_of_measurement="h",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_MPC_PEAK_TARIFF_RATIO,
+                default=float(
+                    curr.get(CONF_MPC_PEAK_TARIFF_RATIO, DEFAULT_MPC_PEAK_TARIFF_RATIO)
                 ),
-                vol.Required(
-                    CONF_MPC_CYCLE_PENALTY,
-                    default=float(
-                        curr.get(CONF_MPC_CYCLE_PENALTY, DEFAULT_MPC_CYCLE_PENALTY)
-                    ),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0.0,
-                        max=2.0,
-                        step=0.05,
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=1.0,
+                    max=4.0,
+                    step=0.1,
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_MPC_CYCLE_PENALTY,
+                default=float(curr.get(CONF_MPC_CYCLE_PENALTY, DEFAULT_MPC_CYCLE_PENALTY)),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.0,
+                    max=2.0,
+                    step=0.05,
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+        }
+        schema = vol.Schema(
+            {
+                vol.Required(STRATEGY_MPC): section(
+                    vol.Schema(mpc_fields),
+                    {"collapsed": False},
+                )
+            }
+        )
+        return self.async_show_form(step_id="strategy_params", data_schema=schema)
+
+    async def async_step_strategy(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 3: Comfort, Off-Peak Tariff, and Open-Window Presets."""
+        if user_input is not None:
+            return self._save_merged_options(user_input)
+
+        curr = {**self.config_entry.data, **self.config_entry.options}
+        schema = vol.Schema(
+            {
                 vol.Optional(
                     CONF_OFF_PEAK_START_ENTITY,
                     description={"suggested_value": curr.get(CONF_OFF_PEAK_START_ENTITY)},
