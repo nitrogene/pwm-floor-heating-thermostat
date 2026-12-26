@@ -599,6 +599,17 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
             "delta_t": str(elig.mean_delta_t),
             "rms_before": str(result.rms_before) if result.rms_before is not None else "-",
             "rms_after": str(result.rms_after) if result.rms_after is not None else "-",
+            "val_rms_before": (
+                str(result.validation_rms_before)
+                if result.validation_rms_before is not None
+                else "-"
+            ),
+            "val_rms_after": (
+                str(result.validation_rms_after)
+                if result.validation_rms_after is not None
+                else "-"
+            ),
+            "confidence": result.confidence,
             "params_diff": "\n".join(diff_lines),
         }
 
