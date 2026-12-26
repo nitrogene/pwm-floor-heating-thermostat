@@ -19,12 +19,14 @@ from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 
 from .const import (
+    AVAILABLE_CONTROL_STRATEGIES,
     AVAILABLE_THERMAL_MODELS,
     CONF_ACTIVE_MODEL,
     CONF_AUTO_TUNE_MIN_DAYS,
     CONF_AWAY_TEMP,
     CONF_COMFORT_SAFETY_DEFICIT,
     CONF_COMFORT_TEMP,
+    CONF_CONTROL_STRATEGY,
     CONF_DEAD_TIME,
     CONF_DRY_RUN,
     CONF_ECO_TEMP,
@@ -36,6 +38,9 @@ from .const import (
     CONF_MAX_CYCLES_PER_DAY,
     CONF_MIN_CYCLE_DURATION,
     CONF_MIN_OFF_CYCLE_DURATION,
+    CONF_MPC_CYCLE_PENALTY,
+    CONF_MPC_HORIZON_HOURS,
+    CONF_MPC_PEAK_TARIFF_RATIO,
     CONF_OBSERVED_HEATER,
     CONF_OFF_PEAK_COMFORT_MARGIN,
     CONF_OFF_PEAK_DURATION_HOURS,
@@ -56,6 +61,7 @@ from .const import (
     CONF_SCHEDULE_ENTITY,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
     CONF_SHADOW_MODELS,
+    CONF_SHADOW_STRATEGY_ENABLED,
     CONF_TARGET_SENSOR,
     CONF_THERMAL_CAPACITY,
     CONF_THERMAL_RUNAWAY_DERIVATIVE,
@@ -67,6 +73,7 @@ from .const import (
     DEFAULT_AUTO_TUNE_MIN_DAYS,
     DEFAULT_AWAY_TEMP,
     DEFAULT_COMFORT_SAFETY_DEFICIT,
+    DEFAULT_CONTROL_STRATEGY,
     DEFAULT_DEAD_TIME_HOURS,
     DEFAULT_DRY_RUN,
     DEFAULT_ECO_TEMP,
@@ -75,6 +82,9 @@ from .const import (
     DEFAULT_KALATA_PROCESS_NOISE,
     DEFAULT_MAX_CONTINUOUS_RUN_MINUTES,
     DEFAULT_MAX_CYCLES,
+    DEFAULT_MPC_CYCLE_PENALTY,
+    DEFAULT_MPC_HORIZON_HOURS,
+    DEFAULT_MPC_PEAK_TARIFF_RATIO,
     DEFAULT_NAME,
     DEFAULT_OFF_PEAK_COMFORT_MARGIN,
     DEFAULT_OFF_PEAK_DURATION_HOURS,
@@ -803,6 +813,60 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         curr = {**self.config_entry.data, **self.config_entry.options}
         schema = vol.Schema(
             {
+                vol.Required(
+                    CONF_CONTROL_STRATEGY,
+                    default=curr.get(CONF_CONTROL_STRATEGY, DEFAULT_CONTROL_STRATEGY),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=AVAILABLE_CONTROL_STRATEGIES,
+                        translation_key="control_strategy",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_SHADOW_STRATEGY_ENABLED,
+                    default=bool(curr.get(CONF_SHADOW_STRATEGY_ENABLED, False)),
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_MPC_HORIZON_HOURS,
+                    default=float(
+                        curr.get(CONF_MPC_HORIZON_HOURS, DEFAULT_MPC_HORIZON_HOURS)
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=6.0,
+                        max=24.0,
+                        step=1.0,
+                        unit_of_measurement="h",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_MPC_PEAK_TARIFF_RATIO,
+                    default=float(
+                        curr.get(CONF_MPC_PEAK_TARIFF_RATIO, DEFAULT_MPC_PEAK_TARIFF_RATIO)
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=1.0,
+                        max=4.0,
+                        step=0.1,
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_MPC_CYCLE_PENALTY,
+                    default=float(
+                        curr.get(CONF_MPC_CYCLE_PENALTY, DEFAULT_MPC_CYCLE_PENALTY)
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0.0,
+                        max=2.0,
+                        step=0.05,
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
                 vol.Optional(
                     CONF_OFF_PEAK_START_ENTITY,
                     description={"suggested_value": curr.get(CONF_OFF_PEAK_START_ENTITY)},

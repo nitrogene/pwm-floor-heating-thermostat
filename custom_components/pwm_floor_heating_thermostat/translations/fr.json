@@ -108,8 +108,13 @@
       },
       "strategy": {
         "title": "Stratégie & Consignes",
-        "description": "Configurez les plages Heures Creuses, les consignes, les marges de confort et la détection d'aération.",
+        "description": "Configurez le cerveau de décision (Heuristique / MPC), les plages Heures Creuses, les consignes, les marges de confort et la détection d'aération.",
         "data": {
+          "control_strategy": "Stratégie de pilotage (cerveau de décision)",
+          "shadow_strategy_enabled": "Mode Shadow Stratégie (évaluer l'autre stratégie en parallèle sans risque)",
+          "mpc_horizon_hours": "Horizon de prédiction MPC (heures)",
+          "mpc_peak_tariff_ratio": "Ratio tarifaire HP / HC (MPC)",
+          "mpc_cycle_penalty": "Pénalité de démarrage compresseur (MPC)",
           "off_peak_start_entity": "Entité heure de début des Heures Creuses (input_datetime / sensor)",
           "off_peak_end_entity": "Entité heure de fin des Heures Creuses (input_datetime / sensor)",
           "off_peak_duration_hours": "Durée de la plage Heures Creuses (heures)",
@@ -129,6 +134,7 @@
           "post_airing_recovery_tolerance": "Tolérance de sortie anticipée post-aération (°C)"
         },
         "data_description": {
+          "shadow_strategy_enabled": "Exécute l'autre stratégie (MPC si Heuristique est active, ou Heuristique si MPC est actif) en parallèle sans piloter le relais et expose un capteur de diagnostic « Décision Shadow Stratégie ».",
           "post_airing_recovery_minutes": "Délai maximal (0 pour désactiver) après la fermeture de fenêtre pendant lequel l'observateur reste figé pour laisser l'air se rééquilibrer avec les murs et la dalle sans déclencher de cycle inutile en Heures Pleines.",
           "post_airing_recovery_tolerance": "Écart maximal par rapport à la température d'avant aération permettant de terminer la phase de stabilisation plus tôt dès que la pièce a récupéré (ex. 0,2 °C).",
           "schedule_entity": "Helper Planning Home Assistant (on = Confort, off = Éco ; data.preset / data.temperature supportés en YAML). Ajoute le preset Auto pour anticiper la courbe."
@@ -279,6 +285,29 @@
           "actuator_fault": "Défaut actionneur (verrouillé)"
         }
       },
+      "shadow_strategy_decision": {
+        "name": "Décision Shadow Stratégie",
+        "state": {
+          "off": "Éteint",
+          "idle": "Au repos",
+          "emergency_deficit": "Déficit critique",
+          "off_peak_precharge": "Précharge HC",
+          "off_peak_deferred": "HC différée (fin plage)",
+          "energy_balance_satisfied": "Bilan énergétique atteint",
+          "anticipated_drop": "Chute anticipée",
+          "overshoot_cutoff": "Coupure overshoot",
+          "hard_overshoot_cutoff": "Plafond absolu",
+          "sensor_stale": "Sonde figée",
+          "window_open": "Fenêtre ouverte",
+          "post_airing_recovery": "Récupération post-aération",
+          "staggered_startup": "Délai décalé",
+          "peak_cycle_cap": "Fin cycle HP",
+          "max_run_cap": "Pause diffusion",
+          "thermal_runaway": "Emballement",
+          "cycle_budget_exhausted": "Budget cycles",
+          "actuator_fault": "Défaut actionneur (verrouillé)"
+        }
+      },
       "slab_power_w": {
         "name": "Puissance thermique dalle"
       },
@@ -355,6 +384,12 @@
       "options": {
         "gamma_1d": "Gamma 1D + Kalata (Historique v0.6.2)",
         "rc_2node": "RC 2 Nœuds (Dalle + Pièce)"
+      }
+    },
+    "control_strategy": {
+      "options": {
+        "heuristic": "Heuristique (Règles A/B/C)",
+        "mpc": "MPC par zone à horizon glissant"
       }
     }
   }

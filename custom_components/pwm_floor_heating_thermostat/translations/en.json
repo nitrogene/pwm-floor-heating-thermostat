@@ -21,17 +21,8 @@
           "thermal_capacity_kwh_k": "Zone Thermal Capacity C_eff (kWh/K)",
           "dead_time_hours": "Slab Dead Time delay (hours)",
           "weather_entity": "Weather Service Entity (24h hourly forecast)",
-          "sensor_stale_timeout_minutes": "Ambient Sensor Stale Timeout / Watchdog (minutes)",
-          "max_continuous_run_minutes": "Global Maximum Continuous Run Duration (minutes)",
-          "thermal_runaway_derivative": "Thermal Runaway Derivative Cutoff (°C/h)",
-          "hard_overshoot_margin": "Hard Ambient Overshoot Ceiling Margin (°C)",
-          "comfort_temp": "Comfort Preset Temperature (°C)",
-          "window_detection_sensor": "Window Detection Master Switch / Sensor",
           "post_airing_recovery_minutes": "Post-Airing Stabilization Duration (minutes)",
           "post_airing_recovery_tolerance": "Post-Airing Early-Exit Tolerance (°C)",
-          "min_cycle_duration": "Minimum Compressor Runtime Lock (minutes)",
-          "min_off_cycle_duration": "Minimum Compressor Rest Lock (minutes)",
-          "max_cycles_per_day": "Maximum Compressor Cycles Budget per Day",
           "active_model": "Active Thermal Model",
           "shadow_models": "Shadow Models (passive parallel evaluation)"
         },
@@ -107,8 +98,13 @@
       },
       "strategy": {
         "title": "Strategy & Presets",
-        "description": "Configure off-peak scheduling, target presets, comfort margins, and airing detection.",
+        "description": "Configure control strategy (Heuristic / MPC), off-peak scheduling, target presets, comfort margins, and airing detection.",
         "data": {
+          "control_strategy": "Control Strategy (Decision Brain)",
+          "shadow_strategy_enabled": "Shadow Strategy Comparison (evaluate alternative strategy passively)",
+          "mpc_horizon_hours": "MPC Prediction Horizon (hours)",
+          "mpc_peak_tariff_ratio": "MPC Peak / Off-Peak Tariff Ratio",
+          "mpc_cycle_penalty": "MPC Compressor Startup Penalty",
           "off_peak_start_entity": "Scheduled Off-Peak Start Time Entity (input_datetime / sensor)",
           "off_peak_end_entity": "Scheduled Off-Peak End Time Entity (input_datetime / sensor)",
           "off_peak_duration_hours": "Off-Peak Window Duration (hours)",
@@ -117,7 +113,6 @@
           "comfort_temp": "Comfort Preset Temperature (°C)",
           "eco_temp": "Eco Preset Temperature (°C)",
           "away_temp": "Away Preset Temperature (°C)",
-          "schedule_entity": "Weekly Schedule Entity (optional, enables Auto preset)",
           "comfort_safety_deficit": "Comfort Safety Deficit Threshold (°C)",
           "rule_b_min_threshold": "Rule B Minimum Anticipation Threshold (°C)",
           "hard_overshoot_margin": "Hard Ambient Overshoot Ceiling Margin (°C)",
@@ -128,9 +123,9 @@
           "post_airing_recovery_tolerance": "Post-Airing Early-Exit Tolerance (°C)"
         },
         "data_description": {
+          "shadow_strategy_enabled": "Runs the other strategy (MPC if Heuristic is active, or Heuristic if MPC is active) in parallel with zero relay impact and exposes a diagnostic Shadow Strategy Decision sensor.",
           "post_airing_recovery_minutes": "Maximum delay (0 to disable) after window closure during which the thermal observer stays frozen so room air can passively re-equilibrate with walls and slab without triggering an unnecessary peak-hour heating cycle.",
-          "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C).",
-          "schedule_entity": "Home Assistant Schedule helper (on = Comfort, off = Eco; optional data.preset / data.temperature supported in YAML). Adds the Auto preset to follow the curve predictively."
+          "post_airing_recovery_tolerance": "Maximum margin below the pre-airing temperature at which the stabilization window ends early once the room has passively recovered (e.g., 0.2 °C)."
         }
       },
       "safeties": {
@@ -240,6 +235,15 @@
       "model_error_rms": {
         "name": "Model error RMS (24h)"
       },
+      "forecast_energy_need_24h_kwh": {
+        "name": "Forecast energy need (24h)"
+      },
+      "slab_energy_in_transit_kwh": {
+        "name": "Slab energy in transit"
+      },
+      "planned_heating_hours": {
+        "name": "Planned heating hours"
+      },
       "heat_loss_measured_wk": {
         "name": "Measured heat loss (Mode A)"
       },
@@ -252,11 +256,30 @@
           "waiting_min_off": "Safety rest"
         }
       },
-      "next_transition_time": {
-        "name": "Next transition"
-      },
       "decision": {
         "name": "Decision",
+        "state": {
+          "off": "Off",
+          "idle": "Idle",
+          "emergency_deficit": "Emergency deficit",
+          "off_peak_precharge": "Off-peak precharge",
+          "off_peak_deferred": "Off-peak deferred",
+          "energy_balance_satisfied": "Energy balance met",
+          "anticipated_drop": "Anticipated drop",
+          "overshoot_cutoff": "Overshoot cutoff",
+          "hard_overshoot_cutoff": "Hard ceiling",
+          "sensor_stale": "Sensor stale",
+          "window_open": "Window open",
+          "staggered_startup": "Staggered start",
+          "peak_cycle_cap": "Peak cycle cap",
+          "max_run_cap": "Max run pause",
+          "thermal_runaway": "Thermal runaway",
+          "cycle_budget_exhausted": "Cycle budget full",
+          "actuator_fault": "Actuator fault (latched)"
+        }
+      },
+      "shadow_strategy_decision": {
+        "name": "Shadow strategy decision",
         "state": {
           "off": "Off",
           "idle": "Idle",
@@ -287,6 +310,66 @@
       "residual_power_w": {
         "name": "Residual thermal power"
       }
+    },
+    "climate": {
+      "pwm_floor_heating_thermostat": {
+        "state_attributes": {
+          "fsm_state": {
+            "name": "FSM State"
+          },
+          "temp_projected_ahead": {
+            "name": "Projected Temperature"
+          },
+          "temp_predicted_for_now": {
+            "name": "Predicted Temperature (for now)"
+          },
+          "temp_derivative_hourly": {
+            "name": "Hourly Temperature Slope"
+          },
+          "dead_time_hours": {
+            "name": "Slab Dead Time"
+          },
+          "energy_quota_24h_kwh": {
+            "name": "24h Energy Quota"
+          },
+          "heating_hours_needed_24h": {
+            "name": "Daily Heating Hours Needed"
+          },
+          "heating_hours_done_today": {
+            "name": "Heating Hours Today"
+          },
+          "compressor_cycles_today": {
+            "name": "Compressor Cycles Today"
+          },
+          "min_cycle_lock_remaining_sec": {
+            "name": "Minimum Run Remaining"
+          },
+          "min_off_lock_remaining_sec": {
+            "name": "Pressure Equalization Remaining"
+          },
+          "dry_run": {
+            "name": "Simulation Dry-Run"
+          },
+          "simulated_heater_state": {
+            "name": "Simulated Heater State"
+          },
+          "decision_reason": {
+            "name": "Decision Reason"
+          },
+          "slab_power_w": {
+            "name": "Slab Thermal Power"
+          },
+          "heat_loss_power_w": {
+            "name": "Outdoor Heat Loss Power"
+          },
+          "residual_power_w": {
+            "name": "Residual Thermal Power"
+          },
+          "off_peak_active": {
+            "name": "Off-Peak Tariff Active"
+          }
+        }
+      }
     }
   },
   "selector": {
@@ -294,6 +377,12 @@
       "options": {
         "gamma_1d": "Gamma 1D + Kalata (Legacy v0.6.2)",
         "rc_2node": "RC 2-Node State-Space (Slab + Room)"
+      }
+    },
+    "control_strategy": {
+      "options": {
+        "heuristic": "Heuristic (Rules A/B/C)",
+        "mpc": "Per-Zone Finite-Horizon MPC"
       }
     }
   }

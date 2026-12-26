@@ -7,8 +7,9 @@ All items are strictly ordered from **most critical to least critical**.
 
 ## Pending Tasks (Long-Term Roadmap)
 
-- [ ] **Bounded adaptive residual learning:** Explore a lightweight bounded residual model (e.g. scikit-learn / LightGBM) on top of the physical RC model, automatically disabled when sensor inputs degrade.
-- [ ] **Global multi-zone coordination & finite-horizon MPC:** Coordinate demand estimation, start staggering, and shared equipment constraints across zones, rolled out via *offline replay → shadow mode → supervised activation*.
+- [ ] **Per-zone finite-horizon MPC (`strategy.py` / opt-in):** Receding-horizon optimizer per zone (12–18 h horizon, 15–30 min steps, 0/1/2 compressor blocks in pure Python) minimizing a transparent cost combining cold/warm comfort deviation, dynamic tariff (`HP`/`HC`), and start/stop wear under hard FSM & safety constraints — validated via *offline replay → shadow comparison → opt-in activation*.
+- [ ] **Bounded adaptive residual learning:** Explore a lightweight bounded residual model (e.g. pure-Python hourly/weather residual profile or scikit-learn / LightGBM) on top of the physical RC model, automatically disabled when sensor inputs degrade.
+- [ ] **Global multi-zone coordination (optional / shared-equipment setups):** Coordinate demand estimation, start staggering, and shared equipment constraints (single shared heat pump with manifold valves, or strict electrical load shedding) across zones when installations require inter-zone coupling.
 
 ---
 
