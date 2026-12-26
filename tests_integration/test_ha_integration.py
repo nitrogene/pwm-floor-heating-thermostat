@@ -16,12 +16,14 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.pwm_floor_heating_thermostat import async_reload_entry
 from custom_components.pwm_floor_heating_thermostat.const import (
     ATTR_FAULT_LATCHED,
+    CONF_CONTROL_STRATEGY,
     CONF_DEAD_TIME,
     CONF_DRY_RUN,
     CONF_HEAT_LOSS,
     CONF_HEATER,
     CONF_OUTDOOR_SENSOR,
     CONF_POWER_WATTS,
+    CONF_SHADOW_STRATEGY_ENABLED,
     CONF_TARGET_SENSOR,
     CONF_THERMAL_CAPACITY,
     CONF_WEATHER_ENTITY,
@@ -30,6 +32,8 @@ from custom_components.pwm_floor_heating_thermostat.const import (
     FSM_RUNNING_MIN_LOCK,
     FSM_RUNNING_NORMAL,
     FSM_WAITING_MIN_OFF,
+    STRATEGY_HEURISTIC,
+    STRATEGY_MPC,
 )
 from custom_components.pwm_floor_heating_thermostat.environment import (
     find_next_schedule_transition,
@@ -246,3 +250,38 @@ async def test_integration_real_ha_timezone_paris_dst(hass: HomeAssistant):
     next_ts, next_temp = find_next_schedule_transition(now_utc, blocks, 20.0, 17.5, 16.0)
     assert next_temp == 20.0
     assert next_ts == datetime(2026, 3, 29, 4, 0, 0, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_integration_shadow_strategy_sensor_and_mpc_passive_eval(hass: HomeAssistant):
+    """Enabling shadow_strategy_enabled exposes the diagnostic sensor and runs MPC passively."""
+    _seed_entities(hass, room_temp="18.7", relay="off")
+    await _register_switch_services(hass)
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Salon PAC",
+        data=_base_entry_data(dry_run=True),
+        options={
+            CONF_CONTROL_STRATEGY: STRATEGY_HEURISTIC,
+            CONF_SHADOW_STRATEGY_ENABLED: True,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    thermostat = hass.data[DOMAIN][entry.entry_id].thermostat
+    await thermostat._async_control_heating()
+    await hass.async_block_till_done()
+
+    shadow_state = hass.states.get("sensor.salon_pac_shadow_strategy_decision")
+    assert shadow_state is not None
+    assert shadow_state.attributes.get("shadow_strategy") == STRATEGY_MPC
+    assert isinstance(shadow_state.attributes.get("shadow_should_heat"), bool)
+    assert isinstance(shadow_state.attributes.get("agrees_with_active"), bool)
+    assert "[MPC]" in (shadow_state.attributes.get("shadow_decision_reason") or "")
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -97,12 +98,14 @@ from .const import (
     ATTR_SENSOR_STALE,
     ATTR_SLAB_POWER_W,
     ATTR_WEATHER_OUTAGE_FALLBACK_ACTIVE,
+    AVAILABLE_CONTROL_STRATEGIES,
     CONF_ACTIVE_MODEL,
     CONF_AUTO_CALIBRATE_DEAD_TIME,
     CONF_AUTO_CALIBRATE_HEAT_LOSS,
     CONF_AWAY_TEMP,
     CONF_COMFORT_SAFETY_DEFICIT,
     CONF_COMFORT_TEMP,
+    CONF_CONTROL_STRATEGY,
     CONF_DEAD_TIME,
     CONF_DRY_RUN,
     CONF_ECO_TEMP,
@@ -116,6 +119,9 @@ from .const import (
     CONF_MAX_CYCLES_PER_DAY,
     CONF_MIN_CYCLE_DURATION,
     CONF_MIN_OFF_CYCLE_DURATION,
+    CONF_MPC_CYCLE_PENALTY,
+    CONF_MPC_HORIZON_HOURS,
+    CONF_MPC_PEAK_TARIFF_RATIO,
     CONF_OBSERVED_HEATER,
     CONF_OFF_PEAK_COMFORT_MARGIN,
     CONF_OFF_PEAK_DURATION_HOURS,
@@ -132,6 +138,7 @@ from .const import (
     CONF_SCHEDULE_ENTITY,
     CONF_SENSOR_STALE_TIMEOUT_MINUTES,
     CONF_SHADOW_MODELS,
+    CONF_SHADOW_STRATEGY_ENABLED,
     CONF_STAGGER_DELAY,
     CONF_TARGET_SENSOR,
     CONF_THERMAL_CAPACITY,
@@ -152,6 +159,7 @@ from .const import (
     DEFAULT_AUTO_CALIBRATE_HEAT_LOSS,
     DEFAULT_AWAY_TEMP,
     DEFAULT_COMFORT_SAFETY_DEFICIT,
+    DEFAULT_CONTROL_STRATEGY,
     DEFAULT_DEAD_TIME_HOURS,
     DEFAULT_DRY_RUN,
     DEFAULT_ECO_TEMP,
@@ -165,6 +173,9 @@ from .const import (
     DEFAULT_MIN_CYCLE,
     DEFAULT_MIN_OFF,
     DEFAULT_MIN_TEMP,
+    DEFAULT_MPC_CYCLE_PENALTY,
+    DEFAULT_MPC_HORIZON_HOURS,
+    DEFAULT_MPC_PEAK_TARIFF_RATIO,
     DEFAULT_NAME,
     DEFAULT_OFF_PEAK_COMFORT_MARGIN,
     DEFAULT_OFF_PEAK_DURATION_HOURS,
@@ -216,7 +227,11 @@ from .persistence import (
     migrate_from_restore_entity_state,
     parse_iso_history,
 )
-from .strategy import StrategyContext, evaluate_heating_strategy
+from .strategy import (
+    StrategyContext,
+    evaluate_heating_strategy,
+    get_shadow_strategy_id,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -305,6 +320,19 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
         ): vol.Coerce(float),
         vol.Optional(
             CONF_HARD_OVERSHOOT_MARGIN, default=DEFAULT_HARD_OVERSHOOT_MARGIN
+        ): vol.Coerce(float),
+        vol.Optional(
+            CONF_CONTROL_STRATEGY, default=DEFAULT_CONTROL_STRATEGY
+        ): vol.In(AVAILABLE_CONTROL_STRATEGIES),
+        vol.Optional(CONF_SHADOW_STRATEGY_ENABLED, default=False): cv.boolean,
+        vol.Optional(
+            CONF_MPC_HORIZON_HOURS, default=DEFAULT_MPC_HORIZON_HOURS
+        ): vol.Coerce(float),
+        vol.Optional(
+            CONF_MPC_PEAK_TARIFF_RATIO, default=DEFAULT_MPC_PEAK_TARIFF_RATIO
+        ): vol.Coerce(float),
+        vol.Optional(
+            CONF_MPC_CYCLE_PENALTY, default=DEFAULT_MPC_CYCLE_PENALTY
         ): vol.Coerce(float),
     }
 )
@@ -448,6 +476,20 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         # Pluggable thermal model & Shadow observers (always polymorphic, never None)
         self._active_model_id: str = str(config.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL))
         self._active_model: ThermalModelBase = create_thermal_model(self._active_model_id, config)
+        self._control_strategy: str = str(config.get(CONF_CONTROL_STRATEGY, DEFAULT_CONTROL_STRATEGY))
+        if self._control_strategy not in AVAILABLE_CONTROL_STRATEGIES:
+            self._control_strategy = DEFAULT_CONTROL_STRATEGY
+        self._shadow_strategy_enabled: bool = bool(config.get(CONF_SHADOW_STRATEGY_ENABLED, False))
+        self._mpc_horizon_hours: float = float(
+            config.get(CONF_MPC_HORIZON_HOURS, DEFAULT_MPC_HORIZON_HOURS)
+        )
+        self._mpc_peak_tariff_ratio: float = float(
+            config.get(CONF_MPC_PEAK_TARIFF_RATIO, DEFAULT_MPC_PEAK_TARIFF_RATIO)
+        )
+        self._mpc_cycle_penalty: float = float(
+            config.get(CONF_MPC_CYCLE_PENALTY, DEFAULT_MPC_CYCLE_PENALTY)
+        )
+        self._shadow_strategy_decision: dict[str, Any] | None = None
         self._active_model_capacity_kwh_k: float | None = None
         self._slab_temp_est: float | None = None
         shadow_ids = [
@@ -997,6 +1039,9 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             ATTR_DEMAND_CURVE_TIER: self._demand_curve_tier,
             "active_model": self._active_model_id,
             "shadow_models": list(self._shadow_models.keys()),
+            "control_strategy": self._control_strategy,
+            "shadow_strategy_enabled": self._shadow_strategy_enabled,
+            "shadow_strategy_decision": self._shadow_strategy_decision,
             "slab_temp_est": self._slab_temp_est,
             "free_gain_w": self._free_gain_w,
             "heating_hours_done_today": round(run_hours, 2),
@@ -1759,51 +1804,67 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         )
 
         model_obs = self._build_model_observation(now_utc)
-        decision = evaluate_heating_strategy(
-            StrategyContext(
-                now_utc=now_utc,
-                cur_temp=self._cur_temp,
-                target_temp=self._target_temp,
-                projected_temp=self._temp_projected,
-                derivative_smooth=self._derivative_smooth or 0.0,
-                model_error_rms=self._model_error_rms,
-                effective_dead_time=self._effective_dead_time,
-                outdoor_ref=outdoor_ref,
-                off_peak_active=off_peak_active,
-                t_hc_end=t_hc_end,
-                hours_until_next_hc=hours_until_next_hc,
-                fsm_state=self._fsm_state,
-                cycle_start_time=self._cycle_start_time,
-                last_stop_time=self._last_stop_time,
-                last_stop_decision_key=self._last_stop_decision_key,
-                min_cycle_duration=self._min_cycle_duration,
-                min_off_duration=self._min_off_duration,
-                peak_max_run_duration=self._peak_max_run_duration,
-                max_continuous_run_minutes=self._max_continuous_run_minutes,
-                off_peak_comfort_margin=self._off_peak_comfort_margin,
-                outdoor_precharge_max_temp=self._outdoor_precharge_max_temp,
-                comfort_safety_deficit=self._comfort_safety_deficit,
-                rule_b_min_threshold=self._rule_b_min_threshold,
-                hard_overshoot_margin=self._hard_overshoot_margin,
-                sensor_stale=self._sensor_stale,
-                cur_temp_ts=self._cur_temp_ts,
-                sensor_stale_timeout_minutes=self._sensor_stale_timeout_minutes,
-                window_open=self._window_open,
-                in_recovery=bool(self._window_recovery_until and now_utc < self._window_recovery_until),
-                window_recovery_until=self._window_recovery_until,
-                pre_airing_temp=self._pre_airing_temp,
-                stagger_remaining_sec=(
-                    self._get_inter_zone_cooldown_remaining(now_utc) if self._fsm_state == FSM_IDLE else 0
-                ),
-                thermal_runaway_derivative=self._thermal_runaway_derivative,
-                thermal_runaway_start_time=self._thermal_runaway_start_time,
-                slab_temp_est=self._slab_temp_est,
-                predict_trajectory_fn=lambda h, u=0.0, dt=15.0: self._active_model.predict_trajectory(
-                    model_obs, h, u, dt
-                ),
-                target_temp_fn=target_temp_fn,
-            )
+        strategy_ctx = StrategyContext(
+            now_utc=now_utc,
+            cur_temp=self._cur_temp,
+            target_temp=self._target_temp,
+            projected_temp=self._temp_projected,
+            derivative_smooth=self._derivative_smooth or 0.0,
+            model_error_rms=self._model_error_rms,
+            effective_dead_time=self._effective_dead_time,
+            outdoor_ref=outdoor_ref,
+            off_peak_active=off_peak_active,
+            t_hc_end=t_hc_end,
+            hours_until_next_hc=hours_until_next_hc,
+            fsm_state=self._fsm_state,
+            cycle_start_time=self._cycle_start_time,
+            last_stop_time=self._last_stop_time,
+            last_stop_decision_key=self._last_stop_decision_key,
+            min_cycle_duration=self._min_cycle_duration,
+            min_off_duration=self._min_off_duration,
+            peak_max_run_duration=self._peak_max_run_duration,
+            max_continuous_run_minutes=self._max_continuous_run_minutes,
+            off_peak_comfort_margin=self._off_peak_comfort_margin,
+            outdoor_precharge_max_temp=self._outdoor_precharge_max_temp,
+            comfort_safety_deficit=self._comfort_safety_deficit,
+            rule_b_min_threshold=self._rule_b_min_threshold,
+            hard_overshoot_margin=self._hard_overshoot_margin,
+            sensor_stale=self._sensor_stale,
+            cur_temp_ts=self._cur_temp_ts,
+            sensor_stale_timeout_minutes=self._sensor_stale_timeout_minutes,
+            window_open=self._window_open,
+            in_recovery=bool(self._window_recovery_until and now_utc < self._window_recovery_until),
+            window_recovery_until=self._window_recovery_until,
+            pre_airing_temp=self._pre_airing_temp,
+            stagger_remaining_sec=(
+                self._get_inter_zone_cooldown_remaining(now_utc) if self._fsm_state == FSM_IDLE else 0
+            ),
+            thermal_runaway_derivative=self._thermal_runaway_derivative,
+            thermal_runaway_start_time=self._thermal_runaway_start_time,
+            slab_temp_est=self._slab_temp_est,
+            predict_trajectory_fn=lambda h, u=0.0, dt=15.0: self._active_model.predict_trajectory(
+                model_obs, h, u, dt
+            ),
+            target_temp_fn=target_temp_fn,
+            control_strategy=self._control_strategy,
+            off_peak_duration_hours=self._off_peak_duration_hours,
+            mpc_horizon_hours=self._mpc_horizon_hours,
+            mpc_peak_tariff_ratio=self._mpc_peak_tariff_ratio,
+            mpc_cycle_penalty=self._mpc_cycle_penalty,
         )
+        decision = evaluate_heating_strategy(strategy_ctx)
+        if self._shadow_strategy_enabled:
+            shadow_id = get_shadow_strategy_id(self._control_strategy)
+            shadow_dec = evaluate_heating_strategy(replace(strategy_ctx, control_strategy=shadow_id))
+            self._shadow_strategy_decision = {
+                "strategy": shadow_id,
+                "decision_key": shadow_dec.decision_key,
+                "should_heat": shadow_dec.should_heat,
+                "decision_reason": shadow_dec.decision_reason,
+                "agrees_with_active": shadow_dec.should_heat == decision.should_heat,
+            }
+        else:
+            self._shadow_strategy_decision = None
         should_heat = decision.should_heat
         self._decision_key = decision.decision_key
         self._decision_reason = decision.decision_reason

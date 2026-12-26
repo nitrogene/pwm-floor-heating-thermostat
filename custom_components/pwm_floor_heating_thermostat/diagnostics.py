@@ -95,6 +95,9 @@ async def async_get_config_entry_diagnostics(
             "max_cycles_budget": getattr(thermostat, "_max_cycles", None),
             "fault_latched": getattr(thermostat, "_fault_latched", None),
             "consecutive_actuator_failures": getattr(thermostat, "_consecutive_actuator_failures", 0),
+            "control_strategy": getattr(thermostat, "_control_strategy", None),
+            "shadow_strategy_enabled": getattr(thermostat, "_shadow_strategy_enabled", False),
+            "shadow_strategy_decision": getattr(thermostat, "_shadow_strategy_decision", None),
             "extra_state_attributes": getattr(thermostat, "extra_state_attributes", {}),
         }
 

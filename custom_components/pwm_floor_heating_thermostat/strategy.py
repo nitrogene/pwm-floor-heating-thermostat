@@ -22,13 +22,21 @@ from .const import (
     DECISION_STAGGERED_STARTUP,
     DECISION_THERMAL_RUNAWAY,
     DECISION_WINDOW_OPEN,
+    DEFAULT_CONTROL_STRATEGY,
+    DEFAULT_MPC_CYCLE_PENALTY,
+    DEFAULT_MPC_HORIZON_HOURS,
+    DEFAULT_MPC_PEAK_TARIFF_RATIO,
+    DEFAULT_OFF_PEAK_DURATION_HOURS,
     EMERGENCY_COMFORT_DEFICIT_OVERRIDE,
     FSM_IDLE,
     FSM_RUNNING_MIN_LOCK,
     FSM_RUNNING_NORMAL,
     MAX_RULE_B_THRESHOLD,
     PEAK_DIFFUSION_PAUSE_MAX_MINUTES,
+    STRATEGY_HEURISTIC,
+    STRATEGY_MPC,
 )
+from .mpc import evaluate_mpc_core
 
 # Named strategy thresholds (single source of truth for rule tuning and readability)
 DEFAULT_FALLBACK_MODEL_RMS = 0.10
@@ -42,6 +50,11 @@ OVERSHOOT_REARM_HYSTERESIS_C = 0.3
 OVERSHOOT_CURRENT_CUTOFF_C = 0.6
 OVERSHOOT_PROJECTED_CUTOFF_C = 0.8
 THERMAL_RUNAWAY_DURATION_SECONDS = 1800
+
+STRATEGY_REGISTRY: dict[str, str] = {
+    STRATEGY_HEURISTIC: "Trajectory Heuristic",
+    STRATEGY_MPC: "Per-Zone Finite-Horizon MPC",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +98,11 @@ class StrategyContext:
     target_temp_fn: Callable[[float], float] | None = None
     window_recovery_until: datetime | None = None
     pre_airing_temp: float | None = None
+    control_strategy: str = DEFAULT_CONTROL_STRATEGY
+    off_peak_duration_hours: float = DEFAULT_OFF_PEAK_DURATION_HOURS
+    mpc_horizon_hours: float = DEFAULT_MPC_HORIZON_HOURS
+    mpc_peak_tariff_ratio: float = DEFAULT_MPC_PEAK_TARIFF_RATIO
+    mpc_cycle_penalty: float = DEFAULT_MPC_CYCLE_PENALTY
 
 
 @dataclass(slots=True)
@@ -222,6 +240,13 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                 f"Emergency comfort deficit bypass: curr {ctx.cur_temp}°C <= target {ctx.target_temp}°C - "
                 f"{EMERGENCY_COMFORT_DEFICIT_OVERRIDE}°C"
             )
+        elif ctx.control_strategy == STRATEGY_MPC:
+            mpc_decision = evaluate_mpc_core(ctx, rule_b_threshold)
+            should_heat = mpc_decision.should_heat
+            decision_key = mpc_decision.decision_key
+            decision_reason = mpc_decision.decision_reason
+            scheduled_off_peak_start = mpc_decision.scheduled_off_peak_start_time
+            decision_set_this_tick = True
         elif ctx.off_peak_active:
             decision_set_this_tick = True
             hc_ceiling = ctx.target_temp + ctx.off_peak_comfort_margin
@@ -417,7 +442,7 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
                             f"threshold: {rule_b_threshold}°C)"
                         )
 
-        # Rule C: Surface and ambient overshoot protection (aligned with upcoming target + hysteresis)
+        # Rule C: Surface and ambient overshoot protection (heuristic mode; MPC penalizes warm error in J(u))
         effective_cutoff_target = max(ctx.target_temp, target_ahead)
         cutoff_error = effective_cutoff_target - ctx.cur_temp
         overshoot_rearm_hold = (
@@ -426,7 +451,7 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
             and cutoff_error < -OVERSHOOT_REARM_HYSTERESIS_C
             and not (error >= EMERGENCY_COMFORT_DEFICIT_OVERRIDE and not ctx.in_recovery)
         )
-        if (
+        if ctx.control_strategy != STRATEGY_MPC and (
             cutoff_error < -OVERSHOOT_CURRENT_CUTOFF_C
             or (projected_error < -OVERSHOOT_PROJECTED_CUTOFF_C and ctx.cur_temp >= effective_cutoff_target)
             or overshoot_rearm_hold
@@ -592,3 +617,8 @@ def evaluate_heating_strategy(ctx: StrategyContext) -> StrategyDecision:
         scheduled_off_peak_start_time=scheduled_off_peak_start,
         thermal_runaway_start_time=runaway_start,
     )
+
+
+def get_shadow_strategy_id(active_strategy: str) -> str:
+    """Return the complementary control strategy to evaluate passively in shadow mode."""
+    return STRATEGY_HEURISTIC if active_strategy == STRATEGY_MPC else STRATEGY_MPC

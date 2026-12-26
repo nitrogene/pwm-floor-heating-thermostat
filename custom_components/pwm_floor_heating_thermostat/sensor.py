@@ -31,6 +31,7 @@ from .const import (
     ATTR_NEXT_TRANSITION_TYPE,
     CONF_ACTIVE_MODEL,
     CONF_SHADOW_MODELS,
+    CONF_SHADOW_STRATEGY_ENABLED,
     DECISION_OPTIONS,
     DEFAULT_ACTIVE_MODEL,
     DOMAIN,
@@ -206,6 +207,31 @@ async def async_setup_entry(
     for mid in dict.fromkeys(str(m) for m in shadow_models if str(m) != active_model):
         entities.extend(_build_shadow_sensors(coordinator, entry, mid))
 
+    raw_shadow_strategy = entry.options.get(
+        CONF_SHADOW_STRATEGY_ENABLED,
+        entry.data.get(CONF_SHADOW_STRATEGY_ENABLED, False),
+    )
+    shadow_strategy_enabled = raw_shadow_strategy is True
+    if shadow_strategy_enabled:
+        def _shadow_decision(t: Any) -> dict[str, Any] | None:
+            raw = getattr(t, "_shadow_strategy_decision", None)
+            return raw if isinstance(raw, dict) else None
+
+        entities.append(
+            PwmDiagnosticSensor(
+                coordinator,
+                PwmSensorEntityDescription(
+                    key="shadow_strategy_decision",
+                    translation_key="shadow_strategy_decision",
+                    device_class=SensorDeviceClass.ENUM,
+                    options=DECISION_OPTIONS,
+                    entity_category=EntityCategory.DIAGNOSTIC,
+                    value_fn=lambda t, _sd=_shadow_decision: (_sd(t) or {}).get("decision_key"),
+                ),
+                entry,
+            )
+        )
+
     async_add_entities(entities)
 
 
@@ -304,6 +330,16 @@ class PwmDiagnosticSensor(CoordinatorEntity[PwmThermostatCoordinator], SensorEnt
         if self.entity_description.key == "decision":
             return {
                 "detail": getattr(t, "_decision_reason", None),
+            }
+        if self.entity_description.key == "shadow_strategy_decision":
+            sd = getattr(t, "_shadow_strategy_decision", None)
+            if not isinstance(sd, dict):
+                return {}
+            return {
+                "shadow_strategy": sd.get("strategy"),
+                "shadow_should_heat": sd.get("should_heat"),
+                "shadow_decision_reason": sd.get("decision_reason"),
+                "agrees_with_active": sd.get("agrees_with_active"),
             }
         if self.entity_description.key == "next_transition_time":
             earliest = getattr(t, "_earliest_transition_time", None)
