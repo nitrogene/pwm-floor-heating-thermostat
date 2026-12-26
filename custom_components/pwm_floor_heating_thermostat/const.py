@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-INTEGRATION_VERSION = "0.12.2"
+INTEGRATION_VERSION = "0.13.0"
 
 
 def get_integration_version() -> str:
