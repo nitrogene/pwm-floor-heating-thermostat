@@ -176,3 +176,56 @@ def test_rc2_tuning_penalty_blocks_unphysical_regimes():
         "rc2_k_ext": 0.0147,
     }
     assert Rc2NodeModel.tuning_penalty(unphysical_chambre, ctx_3250) > 0.3
+
+
+def test_out_of_sample_train_val_split_and_confidence():
+    """Verify chronological train/validation split, confidence tiers, and overfitting rejection."""
+    from unittest.mock import patch
+
+    from custom_components.pwm_floor_heating_thermostat.models.tuner import (
+        EligibilityReport,
+        compute_tuning_confidence,
+        evaluate_model_train_val_rms,
+    )
+
+    obs = _generate_synthetic_rc2_observations(days=8)
+    split_ts = obs[int(len(obs) * 0.75)].now_utc
+    true_params = {
+        "rc2_p_chauffe": 0.85,
+        "rc2_a": 0.06,
+        "rc2_b": 0.08,
+        "rc2_k_ext": 0.025,
+    }
+    ctx = {"dead_time_hours": 2.25, "power_watts": 6500.0, "heat_loss_wk": 140.0}
+
+    rms_tr, rms_val = evaluate_model_train_val_rms(
+        Rc2NodeModel, true_params, ctx, obs, split_ts=split_ts
+    )
+    assert rms_tr is not None and rms_val is not None
+    assert rms_tr < 0.08
+    assert rms_val < 0.08
+
+    # Confidence tier rules
+    rich_elig = EligibilityReport(True, None, 10.0, 8, 24.0, 12.0, 2000)
+    assert compute_tuning_confidence(0.10, 0.14, True, rich_elig) == "high"
+    assert compute_tuning_confidence(0.10, 0.25, True, rich_elig) == "medium"
+    # Large generalization gap (overfitting) -> low confidence
+    assert compute_tuning_confidence(0.08, 0.26, True, rich_elig) == "low"
+    assert compute_tuning_confidence(0.10, 0.12, False, rich_elig) == "low"
+
+    # Out-of-sample guard: if train improves (0.40 -> 0.15) but validation worsens (0.30 -> 0.35), improved=False
+    with (
+        patch(
+            "custom_components.pwm_floor_heating_thermostat.models.tuner.evaluate_model_train_val_rms",
+            side_effect=[(0.40, 0.30), (0.15, 0.35)],
+        ),
+        patch(
+            "custom_components.pwm_floor_heating_thermostat.models.tuner.nelder_mead",
+            return_value=([0.85, 0.06, 0.08, 0.025], 0.15),
+        ),
+    ):
+        res_overfit = tune_model(Rc2NodeModel, true_params, ctx, obs, min_days=7, max_iter=5)
+        assert res_overfit.improved is False
+        assert res_overfit.validation_rms_before == 0.3
+        assert res_overfit.validation_rms_after == 0.35
+        assert res_overfit.confidence == "low"

@@ -35,6 +35,9 @@ class TuneResult:
     rms_after: float | None
     improved: bool
     eligibility: EligibilityReport
+    validation_rms_before: float | None = None
+    validation_rms_after: float | None = None
+    confidence: str = "low"
 
 
 def nelder_mead(
@@ -185,19 +188,25 @@ def check_eligibility(
     )
 
 
-def evaluate_model_rms(
+def evaluate_model_train_val_rms(
     model_cls: type[ThermalModelBase],
     params: dict[str, float],
     context: dict[str, Any],
     observations: Sequence[ModelObservation],
-) -> float | None:
-    """Replay observations on a fresh model copy and return prediction RMS (°C)."""
+    split_ts: datetime | None = None,
+) -> tuple[float | None, float | None]:
+    """Replay observations continuously and return (train_rms, validation_rms) split at split_ts.
+
+    Continuous replay preserves physical slab state across the train/validation boundary
+    while keeping out-of-sample validation errors strictly separate from training errors.
+    """
     if not observations:
-        return None
+        return None, None
 
     model = model_cls.from_tunable_params(params, context)
     warmup_cutoff = observations[0].now_utc + timedelta(hours=model.lookahead_hours + 1.0)
-    sq_errors: list[float] = []
+    train_sq: list[float] = []
+    val_sq: list[float] = []
 
     for obs in observations:
         snap = model.update(obs)
@@ -207,11 +216,48 @@ def evaluate_model_rms(
             and snap.predicted_for_now is not None
         ):
             err = float(obs.room_temp) - float(snap.predicted_for_now)
-            sq_errors.append(err * err)
+            sq = err * err
+            if split_ts is not None and obs.now_utc >= split_ts:
+                val_sq.append(sq)
+            else:
+                train_sq.append(sq)
 
-    if len(sq_errors) < 12:
-        return None
-    return round(math.sqrt(sum(sq_errors) / len(sq_errors)), 4)
+    train_rms = round(math.sqrt(sum(train_sq) / len(train_sq)), 4) if len(train_sq) >= 12 else None
+    val_rms = round(math.sqrt(sum(val_sq) / len(val_sq)), 4) if len(val_sq) >= 12 else None
+    return train_rms, val_rms
+
+
+def evaluate_model_rms(
+    model_cls: type[ThermalModelBase],
+    params: dict[str, float],
+    context: dict[str, Any],
+    observations: Sequence[ModelObservation],
+) -> float | None:
+    """Replay observations on a fresh model copy and return prediction RMS (°C)."""
+    train_rms, _ = evaluate_model_train_val_rms(model_cls, params, context, observations, split_ts=None)
+    return train_rms
+
+
+def compute_tuning_confidence(
+    rms_train: float | None,
+    rms_val: float | None,
+    improved: bool,
+    eligibility: EligibilityReport,
+) -> str:
+    """Classify auto-tune generalization confidence as 'high', 'medium', or 'low'."""
+    if not improved or rms_train is None or rms_val is None:
+        return "low"
+    val_gap = rms_val - rms_train
+    if rms_val > 0.35 or val_gap > 0.15:
+        return "low"
+    if (
+        rms_val <= 0.20
+        and val_gap <= 0.08
+        and eligibility.days_covered >= 7.0
+        and eligibility.cycle_count >= 5
+    ):
+        return "high"
+    return "medium"
 
 
 def tune_model(
@@ -221,8 +267,9 @@ def tune_model(
     observations: Sequence[ModelObservation],
     min_days: int = 7,
     max_iter: int = 90,
+    validation_ratio: float = 0.25,
 ) -> TuneResult:
-    """Optimize tunable model parameters against historical observations."""
+    """Optimize tunable model parameters on chronological train split and validate out-of-sample."""
     specs: tuple[TunableParam, ...] = model_cls.tunable_params()
     eligibility = check_eligibility(observations, min_days=min_days)
     before_clean = {
@@ -242,15 +289,29 @@ def tune_model(
             rms_after=None,
             improved=False,
             eligibility=eligibility,
+            validation_rms_before=None,
+            validation_rms_after=None,
+            confidence="low",
         )
 
-    rms_before = evaluate_model_rms(model_cls, before_clean, context, observations)
+    sorted_obs = sorted(observations, key=lambda o: o.now_utc)
+    split_ts: datetime | None = None
+    train_obs: Sequence[ModelObservation] = sorted_obs
+    if 0.05 <= validation_ratio <= 0.45 and len(sorted_obs) >= 48:
+        split_idx = int(len(sorted_obs) * (1.0 - validation_ratio))
+        if 24 <= split_idx <= len(sorted_obs) - 24:
+            split_ts = sorted_obs[split_idx].now_utc
+            train_obs = sorted_obs[:split_idx]
+
+    rms_before, val_rms_before = evaluate_model_train_val_rms(
+        model_cls, before_clean, context, sorted_obs, split_ts=split_ts
+    )
     bounds = [(spec.min_val, spec.max_val) for spec in specs]
     x0 = [before_clean[spec.key] for spec in specs]
 
     def _objective(vec: list[float]) -> float:
         cand = {spec.key: val for spec, val in zip(specs, vec, strict=True)}
-        rms = evaluate_model_rms(model_cls, cand, context, observations)
+        rms = evaluate_model_rms(model_cls, cand, context, train_obs)
         if rms is None:
             return 99.0
         return rms + model_cls.tuning_penalty(cand, context)
@@ -260,15 +321,23 @@ def tune_model(
         spec.key: round(val, spec.precision)
         for spec, val in zip(specs, best_vec, strict=True)
     }
-    rms_after = evaluate_model_rms(model_cls, after_clean, context, observations)
+    rms_after, val_rms_after = evaluate_model_train_val_rms(
+        model_cls, after_clean, context, sorted_obs, split_ts=split_ts
+    )
     if rms_after is None:
         rms_after = round(best_obj, 4)
 
-    improved = (
+    train_improved = (
         rms_before is not None
         and rms_after is not None
         and rms_after < (rms_before - 0.005)
     )
+    if val_rms_before is not None and val_rms_after is not None:
+        improved = train_improved and val_rms_after < (val_rms_before - 0.005)
+    else:
+        improved = train_improved
+
+    confidence = compute_tuning_confidence(rms_after, val_rms_after, improved, eligibility)
 
     return TuneResult(
         model_id=model_cls.model_id,
@@ -278,6 +347,9 @@ def tune_model(
         rms_after=round(rms_after, 3) if rms_after is not None else None,
         improved=improved,
         eligibility=eligibility,
+        validation_rms_before=round(val_rms_before, 3) if val_rms_before is not None else None,
+        validation_rms_after=round(val_rms_after, 3) if val_rms_after is not None else None,
+        confidence=confidence,
     )
 
 

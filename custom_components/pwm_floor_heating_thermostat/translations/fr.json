@@ -170,7 +170,7 @@
       },
       "model_params_tuned": {
         "title": "Paramètres du modèle thermique",
-        "description": "**Auto-Tune ({model_id})** — {days} j, {cycles} cycles, {heating_hours}h de chauffe, ΔT moy. {delta_t}°C\n**RMS historique :** `{rms_before}°C` → **`{rms_after}°C`**\n\n{params_diff}\n\n*Vérifiez et cliquez sur Valider pour appliquer, ou fermez pour annuler.*",
+        "description": "**Auto-Tune ({model_id})** — {days} j, {cycles} cycles, {heating_hours}h de chauffe, ΔT moy. {delta_t}°C\n**RMS train :** `{rms_before}°C` → **`{rms_after}°C`** | **RMS validation :** `{val_rms_before}°C` → **`{val_rms_after}°C`** | **Confiance :** `{confidence}`\n\n{params_diff}\n\n*Vérifiez et cliquez sur Valider pour appliquer, ou fermez pour annuler.*",
         "sections": {
           "gamma_1d": {
             "name": "Gamma 1D + Kalata (Historique)",
@@ -194,7 +194,7 @@
       },
       "model_params_no_gain": {
         "title": "Paramètres du modèle thermique",
-        "description": "**Auto-Tune ({model_id})** — {days} j, {cycles} cycles, {heating_hours}h de chauffe, ΔT moy. {delta_t}°C\n**RMS historique :** `{rms_before}°C` → `{rms_after}°C`\n\n*Aucune amélioration significative de la RMS ; les valeurs actuelles sont conservées.*",
+        "description": "**Auto-Tune ({model_id})** — {days} j, {cycles} cycles, {heating_hours}h de chauffe, ΔT moy. {delta_t}°C\n**RMS train :** `{rms_before}°C` → `{rms_after}°C` | **RMS validation :** `{val_rms_before}°C` → `{val_rms_after}°C` | **Confiance :** `{confidence}`\n\n*Aucune amélioration significative hors-échantillon (validation) ; les valeurs actuelles sont conservées.*",
         "sections": {
           "gamma_1d": {
             "name": "Gamma 1D + Kalata (Historique)",

@@ -158,7 +158,7 @@
       },
       "model_params_tuned": {
         "title": "Thermal Model Parameters",
-        "description": "**Auto-Tune ({model_id})** — {days}d, {cycles} cycles, {heating_hours}h heating, avg ΔT {delta_t}°C\n**History RMS:** `{rms_before}°C` → **`{rms_after}°C`**\n\n{params_diff}\n\n*Review and click Submit to apply, or close to cancel.*",
+        "description": "**Auto-Tune ({model_id})** — {days}d, {cycles} cycles, {heating_hours}h heating, avg ΔT {delta_t}°C\n**Train RMS:** `{rms_before}°C` → **`{rms_after}°C`** | **Validation RMS:** `{val_rms_before}°C` → **`{val_rms_after}°C`** | **Confidence:** `{confidence}`\n\n{params_diff}\n\n*Review and click Submit to apply, or close to cancel.*",
         "sections": {
           "gamma_1d": {
             "name": "Gamma 1D + Kalata (Legacy)",
@@ -182,7 +182,7 @@
       },
       "model_params_no_gain": {
         "title": "Thermal Model Parameters",
-        "description": "**Auto-Tune ({model_id})** — {days}d, {cycles} cycles, {heating_hours}h heating, avg ΔT {delta_t}°C\n**History RMS:** `{rms_before}°C` → `{rms_after}°C`\n\n*No significant RMS improvement found; current values kept.*",
+        "description": "**Auto-Tune ({model_id})** — {days}d, {cycles} cycles, {heating_hours}h heating, avg ΔT {delta_t}°C\n**Train RMS:** `{rms_before}°C` → `{rms_after}°C` | **Validation RMS:** `{val_rms_before}°C` → `{val_rms_after}°C` | **Confidence:** `{confidence}`\n\n*No significant out-of-sample RMS improvement found; current values kept.*",
         "sections": {
           "gamma_1d": {
             "name": "Gamma 1D + Kalata (Legacy)",
