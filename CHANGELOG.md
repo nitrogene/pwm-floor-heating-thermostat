@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.13.0] - 2026-12-26
+
+### Added
+- **Out-of-Sample Auto-Tune Validation & Confidence (`models/tuner.py`, `config_flow.py`, `translations/`)**:
+  - Added chronological 75 % / 25 % train/validation splitting (`evaluate_model_train_val_rms`, `validation_rms_before`, `validation_rms_after`) with continuous slab warmup across the split boundary.
+  - Enforced an out-of-sample `improved` guard requiring improvement on both train and unseen validation periods to prevent overfitting.
+  - Added model generalization confidence classification (`high`, `medium`, `low`) surfaced in the `OptionsFlow` Auto-Tune preview.
+- **Persistent Safety Fault Latch (`climate.py`, `const.py`, `diagnostics.py`, `translations/`)**:
+  - Latched `thermal_runaway` and `actuator_fault` (after 3 consecutive early external relay cutoffs) in Home Assistant `Store`, exposed via `fault_latched`, blocking restarts until manually acknowledged via **`OFF` → `HEAT`**.
+- **Real Home Assistant Integration Tests (`tests_integration/`, `.github/workflows/validate.yaml`)**:
+  - Added a dedicated `pytest-homeassistant-custom-component` suite (no `MagicMock` HA) and CI job covering physical relay events, concurrent `OFF`, `reload` vs `unload`, `Store` persistence, and `Europe/Paris` DST.
+
+### Fixed
+- **Anti-Short-Cycle Guard on Early External Cutoff (`compressor_fsm.py`, `climate.py`)**: `reconcile_external_heater_off` now always enforces `FSM_WAITING_MIN_OFF` and preserves `cycles_today` even when a relay drops off before 300 s.
+- **Control Loop Concurrency (`climate.py`)**: Serialized `_async_control_heating`, `async_set_hvac_mode`, and unexpected-ON reconciliation with `asyncio.Lock` and pre-start mode re-checks to prevent `turn_on` after an `OFF` request during slow weather/schedule awaits.
+- **Relay Cutoff on Permanent Unload (`__init__.py`, `climate.py`)**: Turning off an active physical relay when the integration is disabled or removed, while preserving running cycles across options reloads and Home Assistant shutdowns.
+- **Home Assistant Timezone & DST (`environment.py`, `climate.py`, `strategy.py`)**: Replaced OS `.astimezone()` calls with `dt_util.as_local` / `dt_util.as_utc` and DST-safe wall-clock datetimes for schedules and off-peak windows.
+- **Dry-Run Calibration & Stagger Isolation (`climate.py`)**: Tracked `observed_heater` state and `off → on` edges for Mode A energy pulses and dead-time identification in `dry_run`; prevented simulated zones from writing shared inter-zone stagger timestamps.
+- **Midnight Cycle Accounting (`climate.py`)**: Clamped `_total_heating_hours_today` and stop run-hour increments to local midnight (`_today_start_utc`).
+- **`Rc2NodeModel` Hardening (`models/rc_2node.py`)**: Bounded initial `t_slab` equilibrium ratio, added sub-stepped integration for medium outages (up to 6 h) with clean reset beyond 6 h, and made `restore_state` defensive against corrupted storage payloads.
+
+### Changed
+- **Modular Core Refactoring (`persistence.py`, `calibration.py`, `compressor_fsm.py`, `strategy.py`, `climate.py`)**:
+  - Consolidated state restoration onto `Store` as the single source of truth (with one-time fallback migration from `RestoreEntity`), extracted `persistence.py` and `calibration.py`, centralized start/stop/timer FSM transitions in `compressor_fsm.py`, removed dead `_update_trajectory_projection` and legacy demand-curve remnants, and named all strategy thresholds with explicit rule precedence.
+- **Documentation (`README.md`, `TODO.md`)**: Added *Safety Notes & Hardware Watchdog*, *Development & Testing*, and *Roadmap* sections to `README.md`, and updated `TODO.md`.
+
+---
+
 ## [0.12.2] - 2026-12-24
 
 ### Fixed
