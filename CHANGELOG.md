@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.14.0] - 2026-12-26
+
+### Added
+- **Per-Zone Finite-Horizon MPC (`mpc.py`, `strategy.py`, `const.py`)**:
+  - Added selectable control strategy (`control_strategy: "heuristic" | "mpc"`) via a lightweight `STRATEGY_REGISTRY` running inside the shared non-bypassable safety envelope (stale sensor, open window, post-airing recovery, hard overshoot ceiling, thermal runaway, FSM min-ON/min-OFF locks).
+  - Pure-Python receding-horizon optimizer over a configurable horizon (`mpc_horizon_hours`, default `12.0 h`, 30-minute steps) balancing thermal comfort, Peak/Off-Peak tariff ratio (`mpc_peak_tariff_ratio`, default `1.5`), and compressor startup penalty (`mpc_cycle_penalty`, default `0.25`) using the active thermal model's `predict_trajectory()` and upcoming schedule targets.
+- **Shadow Strategy Mode (`climate.py`, `sensor.py`, `config_flow.py`, `diagnostics.py`, `translations/`)**:
+  - Added `shadow_strategy_enabled` toggle in both **OptionsFlow UI** (*Strategy & Presets*) and **YAML** (`PLATFORM_SCHEMA`), evaluating the alternative strategy passively in parallel with zero relay impact.
+  - Added conditional diagnostic sensor `sensor.<zone>_shadow_strategy_decision` exposing `shadow_strategy`, `shadow_should_heat`, `shadow_decision_reason`, and `agrees_with_active`.
+- **Tests (`tests/test_mpc.py`, `tests_integration/test_ha_integration.py`)**:
+  - Added unit tests for off-peak horizon flags, MPC precharge/deferral/schedule anticipation, safety envelope precedence, conditional shadow sensor, and `OptionsFlow`, plus a real Home Assistant integration test for passive MPC evaluation.
+
+---
+
 ## [0.13.0] - 2026-12-26
 
 ### Added
