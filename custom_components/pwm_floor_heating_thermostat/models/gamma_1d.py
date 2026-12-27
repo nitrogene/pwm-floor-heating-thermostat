@@ -333,6 +333,77 @@ class Gamma1DModel(ThermalModelBase):
             out.append(round(tr, 3))
         return out
 
+    def predict_trajectories_batch(
+        self,
+        obs: ModelObservation,
+        horizon_hours: float,
+        u_profiles: list[list[float]],
+        dt_minutes: float = 5.0,
+    ) -> list[list[float]]:
+        """Simulate multiple candidate profiles sharing precomputed outdoor series and gamma kernel."""
+        if not u_profiles:
+            return []
+        if (self._filtered_temp is None and obs.room_temp is None) or horizon_hours <= 0.0:
+            return [[] for _ in u_profiles]
+
+        dt_h = max(1.0, float(dt_minutes)) / 60.0
+        n_steps = max(1, int(round(horizon_hours / dt_h)))
+        t_ext_series = resolve_outdoor_series(obs, n_steps + 1, dt_h)
+        tr0 = float(self._filtered_temp) if self._filtered_temp is not None else float(obs.room_temp)
+        c_eff = self._thermal_capacity_kwh_k
+        step_kwh_full = (self._power_watts / 1000.0) * dt_h
+        loss_factor = (self._effective_heat_loss / 1000.0) * dt_h
+
+        delay_h, tau_diff_h, prune_horizon_h = self._slab_pulse_window_hours()
+        # Precompute baseline energy released from existing past pulses at each future step
+        base_slab_e: list[float] = []
+        for step in range(n_steps):
+            t_cur = obs.now_utc + timedelta(hours=step * dt_h)
+            e_base = 0.0
+            for ts, pulse_kwh in self._slab_energy_pulses:
+                age_h = (t_cur - ts).total_seconds() / 3600.0
+                if age_h >= prune_horizon_h:
+                    continue
+                base_age = max(0.0, age_h)
+                cdf_start = self._slab_gamma_cdf(base_age, delay_h, tau_diff_h)
+                cdf_end = self._slab_gamma_cdf(base_age + dt_h, delay_h, tau_diff_h)
+                if cdf_end > cdf_start:
+                    e_base += pulse_kwh * (cdf_end - cdf_start)
+            base_slab_e.append(e_base)
+
+        # Precompute gamma kernel release fractions for future pulses by step lag
+        kernel_weights: list[float] = []
+        for lag in range(n_steps):
+            age_h = lag * dt_h
+            if age_h >= prune_horizon_h:
+                kernel_weights.append(0.0)
+            else:
+                cdf_start = self._slab_gamma_cdf(age_h, delay_h, tau_diff_h)
+                cdf_end = self._slab_gamma_cdf(age_h + dt_h, delay_h, tau_diff_h)
+                kernel_weights.append(max(0.0, cdf_end - cdf_start))
+
+        results: list[list[float]] = []
+        for u_prof in u_profiles:
+            u_series = u_prof if len(u_prof) == n_steps else expand_u_profile(u_prof, n_steps)
+            tr = tr0
+            active_pulses: list[tuple[int, float]] = []
+            out: list[float] = []
+            for step in range(n_steps):
+                u_val = u_series[step]
+                if u_val > 0.0:
+                    active_pulses.append((step, step_kwh_full * u_val))
+                e_slab = base_slab_e[step]
+                for p_step, p_kwh in active_pulses:
+                    w = kernel_weights[step - p_step]
+                    if w > 0.0:
+                        e_slab += p_kwh * w
+                e_slab_r = round(max(0.0, e_slab), 3)
+                e_ext = loss_factor * max(0.0, tr - t_ext_series[step])
+                tr = tr + (e_slab_r - e_ext) / c_eff
+                out.append(round(tr, 3))
+            results.append(out)
+        return results
+
     def dump_state(self) -> dict[str, Any]:
         """Serialize Gamma 1D + Kalata state to JSON-compatible dict."""
         return {

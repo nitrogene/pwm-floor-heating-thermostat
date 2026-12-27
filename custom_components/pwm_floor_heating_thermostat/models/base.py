@@ -149,6 +149,19 @@ class ThermalModelBase(ABC):
     ) -> list[float]:
         """Simulate future room temperatures over horizon_hours without mutating state."""
 
+    def predict_trajectories_batch(
+        self,
+        obs: ModelObservation,
+        horizon_hours: float,
+        u_profiles: list[list[float]],
+        dt_minutes: float = 5.0,
+    ) -> list[list[float]]:
+        """Simulate multiple candidate control profiles over horizon_hours without mutating state."""
+        return [
+            self.predict_trajectory(obs, horizon_hours, u_profile=u_prof, dt_minutes=dt_minutes)
+            for u_prof in u_profiles
+        ]
+
     @abstractmethod
     def dump_state(self) -> dict[str, Any]:
         """Serialize internal model state to a JSON-compatible dictionary."""

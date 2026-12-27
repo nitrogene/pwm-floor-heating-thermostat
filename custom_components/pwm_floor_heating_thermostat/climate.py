@@ -1845,6 +1845,9 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             predict_trajectory_fn=lambda h, u=0.0, dt=15.0: self._active_model.predict_trajectory(
                 model_obs, h, u, dt
             ),
+            predict_trajectories_batch_fn=lambda h, profiles, dt=15.0: (
+                self._active_model.predict_trajectories_batch(model_obs, h, profiles, dt)
+            ),
             target_temp_fn=target_temp_fn,
             control_strategy=self._control_strategy,
             off_peak_duration_hours=self._off_peak_duration_hours,
