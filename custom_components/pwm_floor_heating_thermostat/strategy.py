@@ -95,6 +95,7 @@ class StrategyContext:
     thermal_runaway_start_time: datetime | None
     slab_temp_est: float | None = None
     predict_trajectory_fn: Callable[[float, list[float] | float, float], list[float]] | None = None
+    predict_trajectories_batch_fn: Callable[[float, list[list[float]], float], list[list[float]]] | None = None
     target_temp_fn: Callable[[float], float] | None = None
     window_recovery_until: datetime | None = None
     pre_airing_temp: float | None = None

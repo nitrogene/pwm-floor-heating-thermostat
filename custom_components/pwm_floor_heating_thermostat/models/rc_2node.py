@@ -358,6 +358,69 @@ class Rc2NodeModel(ThermalModelBase):
             out.append(round(tr, 3))
         return out
 
+    def predict_trajectories_batch(
+        self,
+        obs: ModelObservation,
+        horizon_hours: float,
+        u_profiles: list[list[float]],
+        dt_minutes: float = 5.0,
+    ) -> list[list[float]]:
+        """Simulate multiple candidate profiles sharing precomputed outdoor and free-gain series."""
+        if not u_profiles:
+            return []
+        if (self._t_room_est is None and obs.room_temp is None) or horizon_hours <= 0.0:
+            return [[] for _ in u_profiles]
+
+        dt_h = max(1.0, float(dt_minutes)) / 60.0
+        n_steps = max(1, int(round(horizon_hours / dt_h)))
+        t_ext_series = resolve_outdoor_series(obs, n_steps + 1, dt_h)
+
+        tr0 = float(self._t_room_est) if self._t_room_est is not None else float(obs.room_temp)
+        ts0 = (
+            float(self._t_slab)
+            if self._t_slab is not None
+            else self._estimate_initial_slab_temp(tr0, t_ext_series[0])
+        )
+
+        c_room_wh_k = self._c_room_kwh_k * 1000.0
+        q_int_base = (self._free_gain_w / c_room_wh_k) if c_room_wh_k > 0 else 0.0
+        q_int_steps = [
+            dt_h * q_int_base * math.exp(-((step + 0.5) * dt_h) / 2.0)
+            for step in range(n_steps)
+        ]
+
+        p_chauffe = self._p_chauffe
+        a = self._a
+        b = self._b
+        k_ext = self._k_ext
+        half_dt = 0.5 * dt_h
+
+        results: list[list[float]] = []
+        for u_prof in u_profiles:
+            u_series = u_prof if len(u_prof) == n_steps else expand_u_profile(u_prof, n_steps)
+            ts = ts0
+            tr = tr0
+            out: list[float] = []
+            for step in range(n_steps):
+                u_val = u_series[step]
+                t_ext_0 = t_ext_series[step]
+                t_ext_1 = t_ext_series[step + 1]
+                diff0 = ts - tr
+                k1_s = p_chauffe * u_val - a * diff0
+                k1_r = b * diff0 - k_ext * (tr - t_ext_0)
+
+                s_mid = ts + dt_h * k1_s
+                r_mid = tr + dt_h * k1_r
+                diff_mid = s_mid - r_mid
+                k2_s = p_chauffe * u_val - a * diff_mid
+                k2_r = b * diff_mid - k_ext * (r_mid - t_ext_1)
+
+                ts += half_dt * (k1_s + k2_s)
+                tr += half_dt * (k1_r + k2_r) + q_int_steps[step]
+                out.append(round(tr, 3))
+            results.append(out)
+        return results
+
     def dump_state(self) -> dict[str, Any]:
         """Serialize observer state to JSON-compatible dict."""
         return {

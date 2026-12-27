@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.14.2] - 2026-12-27
+
+### Performance
+- **Batch Trajectory Simulation (`models/base.py`, `models/rc_2node.py`, `models/gamma_1d.py`, `strategy.py`, `climate.py`, `mpc.py`)**:
+  - Added `predict_trajectories_batch()` on `ThermalModelBase` with optimized overrides in `Rc2NodeModel` (precomputed outdoor forecast series, free-gain steps, and inlined RK2) and `Gamma1DModel` (precomputed outdoor series, baseline past-pulse energy, and gamma kernel weights), wired via `StrategyContext.predict_trajectories_batch_fn`.
+  - Delivers **2.4×–3.5× faster** MPC evaluation (`2.6 ms` at 12h / `7.6 ms` at 24h for RC2; `4.3 ms` / `12.8 ms` for Gamma 1D) with identical decisions.
+
+### Improved
+- **Peak Run Cap & Elapsed Time Parity in MPC (`mpc.py`)**:
+  - Candidate generation now enforces `peak_max_run_duration` (Rule G) on peak-hour segments (unless in comfort emergency) and deducts already-elapsed run time (`elapsed_run_steps`) when continuing an active cycle, while keeping full `max_continuous_run_minutes` available during off-peak windows.
+- **End-of-Horizon Free-Coast Diffusion Tail (`mpc.py`)**:
+  - Extended MPC rollouts by a zero-control tail (`tail_steps = max(2, ceil(effective_dead_time / 0.5h))`, weighted by `MPC_TAIL_WEIGHT = 0.5`) so heat stored in the slab near the end of short horizons is properly valued as it diffuses into the room.
+- **Expanded 2-Block Candidate Coverage (`mpc.py`)**:
+  - Added 2-block candidate profiles for long horizons starting in off-peak (trailing HC precharge + later HP top-up or next HC window) and when already running in peak hours (stop at `lock_steps` + future HP top-up).
+
+### Tests
+- Added unit tests in `tests/test_mpc.py` verifying batch-vs-sequential equivalence for both `Rc2NodeModel` and `Gamma1DModel`, `peak_max_run_duration` and `elapsed_run_steps` enforcement, 2-block candidate coverage, and free-coast tail rollout.
+
+---
+
 ## [0.14.1] - 2026-12-26
 
 ### Changed

@@ -26,8 +26,13 @@ from custom_components.pwm_floor_heating_thermostat.const import (
     STRATEGY_MPC,
 )
 from custom_components.pwm_floor_heating_thermostat.models.base import ModelObservation
+from custom_components.pwm_floor_heating_thermostat.models.gamma_1d import Gamma1DModel
 from custom_components.pwm_floor_heating_thermostat.models.rc_2node import Rc2NodeModel
-from custom_components.pwm_floor_heating_thermostat.mpc import build_off_peak_horizon_flags
+from custom_components.pwm_floor_heating_thermostat.mpc import (
+    _generate_candidate_profiles,
+    build_off_peak_horizon_flags,
+    evaluate_mpc_core,
+)
 from custom_components.pwm_floor_heating_thermostat.sensor import async_setup_entry
 from custom_components.pwm_floor_heating_thermostat.strategy import (
     StrategyContext,
@@ -326,3 +331,157 @@ def test_options_flow_strategy_select_saves_mpc_and_shadow_settings() -> None:
         assert mpc_form["step_id"] == "strategy_params"
 
     asyncio.run(_run())
+
+
+def test_predict_trajectories_batch_matches_sequential_rc2_and_gamma1d() -> None:
+    """Batch trajectory predictors match sequential predict_trajectory identically."""
+    now = datetime(2026, 1, 15, 2, 0, tzinfo=UTC)
+    fc = [(now + timedelta(hours=h), 2.0 + 0.1 * h) for h in range(24)]
+    obs = ModelObservation(
+        now_utc=now,
+        room_temp=18.5,
+        outdoor_temp=2.0,
+        heater_active=True,
+        outdoor_forecast_hourly=fc,
+    )
+    profiles = [
+        [0.0] * 16,
+        [1.0] * 4 + [0.0] * 12,
+        [0.0] * 6 + [1.0] * 4 + [0.0] * 6,
+        [1.0] * 2 + [0.0] * 8 + [1.0] * 2 + [0.0] * 4,
+    ]
+
+    rc2 = Rc2NodeModel.from_physical_params(6500.0, 120.0, 10.0, 2.0)
+    rc2.update(obs)
+    rc2_batch = rc2.predict_trajectories_batch(obs, 8.0, profiles, dt_minutes=30.0)
+    rc2_seq = [rc2.predict_trajectory(obs, 8.0, p, dt_minutes=30.0) for p in profiles]
+    assert rc2_batch == rc2_seq
+
+    g1d = Gamma1DModel(power_watts=6500.0, heat_loss_wk=120.0, thermal_capacity_kwh_k=10.0, dead_time_hours=2.0)
+    g1d.update(obs)
+    g1d.update(
+        ModelObservation(
+            now_utc=now + timedelta(minutes=15),
+            room_temp=18.55,
+            outdoor_temp=2.0,
+            heater_active=True,
+            outdoor_forecast_hourly=fc,
+        )
+    )
+    g1d_batch = g1d.predict_trajectories_batch(obs, 8.0, profiles, dt_minutes=30.0)
+    g1d_seq = [g1d.predict_trajectory(obs, 8.0, p, dt_minutes=30.0) for p in profiles]
+    assert g1d_batch == g1d_seq
+
+
+def test_mpc_candidates_respect_peak_max_run_duration_and_elapsed_time() -> None:
+    """HP candidate blocks respect peak_max_steps while HC blocks may run up to max_steps."""
+    # 12 steps HP followed by 8 steps HC
+    flags = [False] * 12 + [True] * 8
+
+    # OFF: peak blocks capped at peak_max_steps=2 (60m), HC blocks up to max_steps=6 (180m)
+    cands_off = _generate_candidate_profiles(
+        n_steps=20,
+        min_steps=1,
+        max_steps=6,
+        is_running=False,
+        lock_steps=0,
+        min_off_wait_steps=0,
+        off_peak_flags=flags,
+        peak_max_steps=2,
+    )
+    for prof in cands_off:
+        consec_hp = 0
+        for u, is_hc in zip(prof, flags, strict=True):
+            if u >= 0.5 and not is_hc:
+                consec_hp += 1
+                assert consec_hp <= 2
+            else:
+                consec_hp = 0
+    # Ensure HC block > 2 steps IS still generated
+    assert any(sum(prof[12:]) >= 4 for prof in cands_off)
+
+    # RUNNING in HP with 1 step elapsed and peak_max_steps=2 -> at most 1 remaining HP step
+    cands_run = _generate_candidate_profiles(
+        n_steps=20,
+        min_steps=1,
+        max_steps=6,
+        is_running=True,
+        lock_steps=0,
+        min_off_wait_steps=0,
+        off_peak_flags=flags,
+        peak_max_steps=2,
+        elapsed_run_steps=1,
+    )
+    for prof in cands_run:
+        # Initial run at step 0 cannot run 2 consecutive HP steps (1 elapsed + 2 = 3 > 2)
+        assert not (prof[0] >= 0.5 and prof[1] >= 0.5)
+
+
+def test_mpc_two_block_candidates_cover_hc_start_and_running_hp() -> None:
+    """2-block schedules are generated both when starting in HC on long horizons and when running in HP."""
+    # Starting in HC (6 steps HC + 26 steps HP = 16h horizon)
+    flags_hc = [True] * 6 + [False] * 26
+    cands_hc = _generate_candidate_profiles(
+        n_steps=32,
+        min_steps=1,
+        max_steps=4,
+        is_running=False,
+        lock_steps=0,
+        min_off_wait_steps=0,
+        off_peak_flags=flags_hc,
+        peak_max_steps=3,
+    )
+    # Must contain at least one 2-block profile: heating in HC (0..5) AND heating later in HP (6..31)
+    assert any(sum(p[:6]) >= 1 and sum(p[6:]) >= 1 for p in cands_hc)
+
+    # Running in HP with no HC in horizon -> must include stop-at-lock + future HP top-up
+    flags_hp = [False] * 24
+    cands_run_hp = _generate_candidate_profiles(
+        n_steps=24,
+        min_steps=1,
+        max_steps=4,
+        is_running=True,
+        lock_steps=1,
+        min_off_wait_steps=0,
+        off_peak_flags=flags_hp,
+        peak_max_steps=3,
+        elapsed_run_steps=0,
+    )
+    assert any(p[0] == 1.0 and p[1] == 0.0 and sum(p[3:]) >= 1 for p in cands_run_hp)
+
+
+def test_mpc_free_coast_tail_rollout_and_batch_callback() -> None:
+    """MPC appends a zero-control diffusion tail and uses predict_trajectories_batch_fn when wired."""
+    from dataclasses import replace
+
+    ctx = _make_rc2_context(
+        t_room=18.5,
+        target=19.0,
+        t_ext=2.0,
+        off_peak_active=False,
+        hours_until_next_hc=5.0,
+    )
+    recorded_horizons: list[float] = []
+    recorded_tails: list[list[float]] = []
+
+    def _spy_batch(horizon_h: float, profiles: list[list[float]], dt_min: float) -> list[list[float]]:
+        recorded_horizons.append(horizon_h)
+        # 6h control horizon = 12 steps; dead_time=2.0h -> 4 tail steps = 8h sim horizon
+        for p in profiles:
+            recorded_tails.append(p[12:])
+        assert ctx.predict_trajectory_fn is not None
+        return [ctx.predict_trajectory_fn(horizon_h, p, dt_min) for p in profiles]
+
+    ctx_short = replace(
+        ctx,
+        mpc_horizon_hours=6.0,
+        predict_trajectories_batch_fn=_spy_batch,
+    )
+    dec_batch = evaluate_mpc_core(ctx_short, 0.3)
+    dec_seq = evaluate_mpc_core(replace(ctx_short, predict_trajectories_batch_fn=None), 0.3)
+
+    assert recorded_horizons == [8.0]
+    assert recorded_tails and all(tail == [0.0, 0.0, 0.0, 0.0] for tail in recorded_tails)
+    assert dec_batch.should_heat == dec_seq.should_heat
+    assert dec_batch.decision_reason == dec_seq.decision_reason
+
