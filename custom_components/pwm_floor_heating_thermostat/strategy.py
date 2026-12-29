@@ -24,6 +24,7 @@ from .const import (
     DECISION_WINDOW_OPEN,
     DEFAULT_CONTROL_STRATEGY,
     DEFAULT_MPC_CYCLE_PENALTY,
+    DEFAULT_MPC_ENERGY_WEIGHT,
     DEFAULT_MPC_HORIZON_HOURS,
     DEFAULT_MPC_PEAK_TARIFF_RATIO,
     DEFAULT_OFF_PEAK_DURATION_HOURS,
@@ -104,6 +105,7 @@ class StrategyContext:
     mpc_horizon_hours: float = DEFAULT_MPC_HORIZON_HOURS
     mpc_peak_tariff_ratio: float = DEFAULT_MPC_PEAK_TARIFF_RATIO
     mpc_cycle_penalty: float = DEFAULT_MPC_CYCLE_PENALTY
+    mpc_energy_weight: float = DEFAULT_MPC_ENERGY_WEIGHT
 
 
 @dataclass(slots=True)

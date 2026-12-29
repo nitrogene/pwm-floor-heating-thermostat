@@ -83,6 +83,16 @@
           "shadow_strategies": "Stratégies Shadow (observation passive en parallèle)"
         }
       },
+      "strategy_action": {
+        "title": "Paramètres ou Auto-Tune (MPC)",
+        "description": "Choisissez d'éditer les poids MPC manuellement ou de rejouer l'historique Home Assistant pour comparer les profils Confort, Équilibré et Éco / HC.",
+        "menu_options": {
+          "strategy_params": "Éditer les paramètres MPC manuellement",
+          "auto_tune_mpc_comfort": "Auto-Tune MPC — Profil Confort (pré-remplir et comparer)",
+          "auto_tune_mpc_balanced": "Auto-Tune MPC — Profil Équilibré (pré-remplir et comparer)",
+          "auto_tune_mpc_eco": "Auto-Tune MPC — Profil Éco / HC (pré-remplir et comparer)"
+        }
+      },
       "strategy_params": {
         "title": "Paramètres de la stratégie de pilotage",
         "description": "Ajustez les paramètres de la stratégie de pilotage sélectionnée.",
@@ -91,6 +101,22 @@
             "name": "MPC par zone à horizon glissant",
             "data": {
               "mpc_horizon_hours": "Horizon de prédiction MPC (heures)",
+              "mpc_energy_weight": "Poids énergie vs confort (MPC)",
+              "mpc_peak_tariff_ratio": "Ratio tarifaire HP / HC (MPC)",
+              "mpc_cycle_penalty": "Pénalité de démarrage compresseur (MPC)"
+            }
+          }
+        }
+      },
+      "strategy_params_tuned": {
+        "title": "Paramètres de la stratégie de pilotage",
+        "description": "**Auto-Tune MPC par rejeu ({profile})** — {days} j\n\n{summary_table}\n\n*Vérifiez et cliquez sur Valider pour appliquer, ou fermez pour annuler.*",
+        "sections": {
+          "mpc": {
+            "name": "MPC par zone à horizon glissant",
+            "data": {
+              "mpc_horizon_hours": "Horizon de prédiction MPC (heures)",
+              "mpc_energy_weight": "Poids énergie vs confort (MPC)",
               "mpc_peak_tariff_ratio": "Ratio tarifaire HP / HC (MPC)",
               "mpc_cycle_penalty": "Pénalité de démarrage compresseur (MPC)"
             }

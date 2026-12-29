@@ -39,6 +39,7 @@ from .const import (
     CONF_MIN_CYCLE_DURATION,
     CONF_MIN_OFF_CYCLE_DURATION,
     CONF_MPC_CYCLE_PENALTY,
+    CONF_MPC_ENERGY_WEIGHT,
     CONF_MPC_HORIZON_HOURS,
     CONF_MPC_PEAK_TARIFF_RATIO,
     CONF_OBSERVED_HEATER,
@@ -83,6 +84,7 @@ from .const import (
     DEFAULT_MAX_CONTINUOUS_RUN_MINUTES,
     DEFAULT_MAX_CYCLES,
     DEFAULT_MPC_CYCLE_PENALTY,
+    DEFAULT_MPC_ENERGY_WEIGHT,
     DEFAULT_MPC_HORIZON_HOURS,
     DEFAULT_MPC_PEAK_TARIFF_RATIO,
     DEFAULT_NAME,
@@ -110,6 +112,13 @@ from .models.tuner import (
     TuneResult,
     async_load_history_observations,
     tune_model,
+)
+from .mpc_tuner import (
+    MPC_PROFILE_BALANCED,
+    MPC_PROFILE_COMFORT,
+    MPC_PROFILE_ECO,
+    MpcTuneResult,
+    tune_mpc_profiles,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -814,7 +823,7 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
     async def async_step_strategy_select(
         self, user_input: dict[str, Any] | None = None
     ) -> OptionsFlowResult:
-        """Category 2 (Step 1/2): Choose active control strategy and passive shadow strategy."""
+        """Category 2 (Step 1/3): Choose active control strategy and passive shadow strategy."""
         curr = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
             active = str(user_input.get(CONF_CONTROL_STRATEGY, DEFAULT_CONTROL_STRATEGY))
@@ -827,7 +836,9 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
             }
             if active == STRATEGY_MPC or shadow_enabled:
                 self._pending_strategy_choice = choice
-                return await self.async_step_strategy_params()
+                self._pending_mpc_tuned_values: dict[str, float] = {}
+                self._pending_mpc_placeholders: dict[str, str] = {}
+                return await self.async_step_strategy_action()
             return self._save_merged_options(choice)
 
         active_default = str(curr.get(CONF_CONTROL_STRATEGY, DEFAULT_CONTROL_STRATEGY))
@@ -865,12 +876,123 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
         )
         return self.async_show_form(step_id="strategy_select", data_schema=schema)
 
+    async def async_step_strategy_action(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 2 (Step 2/3): Choose manual MPC tuning or replay Auto-Tune profile."""
+        return self.async_show_menu(
+            step_id="strategy_action",
+            menu_options=[
+                "strategy_params",
+                "auto_tune_mpc_comfort",
+                "auto_tune_mpc_balanced",
+                "auto_tune_mpc_eco",
+            ],
+        )
+
+    async def async_step_auto_tune_mpc_comfort(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Run replay MPC Auto-Tune selecting the Comfort profile."""
+        return await self._async_run_mpc_auto_tune(MPC_PROFILE_COMFORT)
+
+    async def async_step_auto_tune_mpc_balanced(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Run replay MPC Auto-Tune selecting the Balanced profile."""
+        return await self._async_run_mpc_auto_tune(MPC_PROFILE_BALANCED)
+
+    async def async_step_auto_tune_mpc_eco(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Run replay MPC Auto-Tune selecting the Eco / Off-Peak profile."""
+        return await self._async_run_mpc_auto_tune(MPC_PROFILE_ECO)
+
+    @staticmethod
+    def _build_mpc_tune_placeholders(result: MpcTuneResult) -> dict[str, str]:
+        """Build language-neutral comparison summary for MPC Auto-Tune preview."""
+        lines: list[str] = []
+        if result.current_metrics is not None:
+            cm = result.current_metrics
+            lines.append(
+                f"- **current**: HC `{cm.off_peak_share_pct}%`, deficit `{cm.deficit_deg_hours}°C·h`, "
+                f"cycles `{cm.cycles_per_day}/d`, cost `{cm.rel_cost}`"
+            )
+        for key in (MPC_PROFILE_COMFORT, MPC_PROFILE_BALANCED, MPC_PROFILE_ECO):
+            pm = result.profiles.get(key)
+            if pm is None:
+                continue
+            mark = " ←" if key == result.selected_profile else ""
+            lines.append(
+                f"- **{key}**{mark}: HC `{pm.off_peak_share_pct}%`, deficit `{pm.deficit_deg_hours}°C·h`, "
+                f"cycles `{pm.cycles_per_day}/d`, cost `{pm.rel_cost}` "
+                f"(w=`{pm.params[CONF_MPC_ENERGY_WEIGHT]}`, ratio=`{pm.params[CONF_MPC_PEAK_TARIFF_RATIO]}`, "
+                f"pen=`{pm.params[CONF_MPC_CYCLE_PENALTY]}`)"
+            )
+        return {
+            "days": str(result.days_covered),
+            "profile": result.selected_profile,
+            "summary_table": "\n".join(lines),
+        }
+
+    async def _async_run_mpc_auto_tune(self, profile: str) -> OptionsFlowResult:
+        """Load recorder history, replay candidate MPC weights, and preview selected profile."""
+        curr = {**self.config_entry.data, **self.config_entry.options}
+        choice = getattr(self, "_pending_strategy_choice", {})
+        merged_ctx = {**curr, **choice}
+        min_days = int(merged_ctx.get(CONF_AUTO_TUNE_MIN_DAYS, DEFAULT_AUTO_TUNE_MIN_DAYS))
+        active_model_id = str(merged_ctx.get(CONF_ACTIVE_MODEL, DEFAULT_ACTIVE_MODEL))
+        model_cls = MODEL_REGISTRY[active_model_id]
+
+        observations = await async_load_history_observations(
+            self.hass, merged_ctx, days=max(min_days, 7)
+        )
+        result = await self.hass.async_add_executor_job(
+            tune_mpc_profiles,
+            model_cls,
+            merged_ctx,
+            observations,
+            min_days,
+            profile,
+        )
+        self._pending_mpc_placeholders = self._build_mpc_tune_placeholders(result)
+        if not result.eligible or result.selected_profile not in result.profiles:
+            self._pending_mpc_tuned_values = {}
+            return await self._render_strategy_params_step(
+                "strategy_params",
+                errors={"base": result.reason_key or "insufficient_days"},
+            )
+        self._pending_mpc_tuned_values = dict(result.profiles[result.selected_profile].params)
+        return await self.async_step_strategy_params_tuned()
+
     async def async_step_strategy_params(
         self, user_input: dict[str, Any] | None = None
     ) -> OptionsFlowResult:
-        """Category 2 (Step 2/2): Fine-tune MPC parameters when MPC is active or shadowed."""
+        """Category 2 (Step 3/3): Manual MPC parameters form."""
+        return await self._render_strategy_params_step("strategy_params", user_input=user_input)
+
+    async def async_step_strategy_params_tuned(
+        self, user_input: dict[str, Any] | None = None
+    ) -> OptionsFlowResult:
+        """Category 2 (Step 3/3): MPC Auto-Tune Pareto comparison preview form."""
+        return await self._render_strategy_params_step(
+            "strategy_params_tuned",
+            user_input=user_input,
+            description_placeholders=getattr(self, "_pending_mpc_placeholders", {}),
+        )
+
+    async def _render_strategy_params_step(
+        self,
+        step_id: str,
+        user_input: dict[str, Any] | None = None,
+        *,
+        errors: dict[str, str] | None = None,
+        description_placeholders: dict[str, str] | None = None,
+    ) -> OptionsFlowResult:
+        """Render or submit MPC parameters for manual or Auto-Tune preview step."""
         curr = {**self.config_entry.data, **self.config_entry.options}
         choice = getattr(self, "_pending_strategy_choice", {})
+        tuned = getattr(self, "_pending_mpc_tuned_values", {})
         if user_input is not None:
             flat_input: dict[str, Any] = {}
             for key, val in user_input.items():
@@ -880,10 +1002,11 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                     flat_input[key] = val
             return self._save_merged_options({**choice, **flat_input})
 
+        merged_ctx = {**curr, **choice, **tuned}
         mpc_fields: dict[Any, Any] = {
             vol.Required(
                 CONF_MPC_HORIZON_HOURS,
-                default=float(curr.get(CONF_MPC_HORIZON_HOURS, DEFAULT_MPC_HORIZON_HOURS)),
+                default=float(merged_ctx.get(CONF_MPC_HORIZON_HOURS, DEFAULT_MPC_HORIZON_HOURS)),
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
                     min=6.0,
@@ -894,9 +1017,20 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                 )
             ),
             vol.Required(
+                CONF_MPC_ENERGY_WEIGHT,
+                default=float(merged_ctx.get(CONF_MPC_ENERGY_WEIGHT, DEFAULT_MPC_ENERGY_WEIGHT)),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.1,
+                    max=20.0,
+                    step=0.1,
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
                 CONF_MPC_PEAK_TARIFF_RATIO,
                 default=float(
-                    curr.get(CONF_MPC_PEAK_TARIFF_RATIO, DEFAULT_MPC_PEAK_TARIFF_RATIO)
+                    merged_ctx.get(CONF_MPC_PEAK_TARIFF_RATIO, DEFAULT_MPC_PEAK_TARIFF_RATIO)
                 ),
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
@@ -908,7 +1042,7 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
             ),
             vol.Required(
                 CONF_MPC_CYCLE_PENALTY,
-                default=float(curr.get(CONF_MPC_CYCLE_PENALTY, DEFAULT_MPC_CYCLE_PENALTY)),
+                default=float(merged_ctx.get(CONF_MPC_CYCLE_PENALTY, DEFAULT_MPC_CYCLE_PENALTY)),
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
                     min=0.0,
@@ -926,7 +1060,12 @@ class PwmFloorHeatingOptionsFlowHandler(config_entries.OptionsFlow):
                 )
             }
         )
-        return self.async_show_form(step_id="strategy_params", data_schema=schema)
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=schema,
+            errors=errors,
+            description_placeholders=description_placeholders,
+        )
 
     async def async_step_strategy(
         self, user_input: dict[str, Any] | None = None

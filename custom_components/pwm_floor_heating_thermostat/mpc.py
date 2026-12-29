@@ -13,6 +13,7 @@ from .const import (
     DECISION_OFF_PEAK_DEFERRED,
     DECISION_OFF_PEAK_PRECHARGE,
     DECISION_POST_AIRING_RECOVERY,
+    DEFAULT_MPC_ENERGY_WEIGHT,
     FSM_RUNNING_MIN_LOCK,
     FSM_RUNNING_NORMAL,
     FSM_WAITING_MIN_OFF,
@@ -27,7 +28,7 @@ MPC_STEP_HOURS = MPC_STEP_MINUTES / 60.0
 # Cost weights calibrated for heavy-inertia floor heating slabs
 MPC_W_COLD = 18.0
 MPC_W_WARM = 12.0
-MPC_W_ENERGY = 0.75
+MPC_W_ENERGY = DEFAULT_MPC_ENERGY_WEIGHT
 MPC_HARD_CEILING_BARRIER = 100.0
 MPC_PEAK_DEADBAND_C = 0.20
 MPC_TAIL_WEIGHT = 0.5
@@ -323,6 +324,7 @@ def evaluate_mpc_core(ctx: StrategyContext, rule_b_threshold: float) -> Strategy
     off_peak_flags = off_peak_flags_sim[:n_steps]
     peak_ratio = max(1.0, float(ctx.mpc_peak_tariff_ratio))
     cycle_pen = max(0.0, float(ctx.mpc_cycle_penalty))
+    energy_weight = max(0.0, float(ctx.mpc_energy_weight))
     targets = [
         ctx.target_temp_fn((i + 1) * MPC_STEP_HOURS) if ctx.target_temp_fn is not None else ctx.target_temp
         for i in range(sim_steps)
@@ -390,7 +392,7 @@ def evaluate_mpc_core(ctx: StrategyContext, rule_b_threshold: float) -> Strategy
 
             if u_i >= 0.5:
                 tariff = 1.0 if off_peak_flags[i] else peak_ratio
-                cost += MPC_W_ENERGY * tariff * MPC_STEP_HOURS
+                cost += energy_weight * tariff * MPC_STEP_HOURS
                 if prev_u < 0.5:
                     cost += cycle_pen
             prev_u = u_i

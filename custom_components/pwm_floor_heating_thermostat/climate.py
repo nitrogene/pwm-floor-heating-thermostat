@@ -120,6 +120,7 @@ from .const import (
     CONF_MIN_CYCLE_DURATION,
     CONF_MIN_OFF_CYCLE_DURATION,
     CONF_MPC_CYCLE_PENALTY,
+    CONF_MPC_ENERGY_WEIGHT,
     CONF_MPC_HORIZON_HOURS,
     CONF_MPC_PEAK_TARIFF_RATIO,
     CONF_OBSERVED_HEATER,
@@ -174,6 +175,7 @@ from .const import (
     DEFAULT_MIN_OFF,
     DEFAULT_MIN_TEMP,
     DEFAULT_MPC_CYCLE_PENALTY,
+    DEFAULT_MPC_ENERGY_WEIGHT,
     DEFAULT_MPC_HORIZON_HOURS,
     DEFAULT_MPC_PEAK_TARIFF_RATIO,
     DEFAULT_NAME,
@@ -334,6 +336,9 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
         vol.Optional(
             CONF_MPC_CYCLE_PENALTY, default=DEFAULT_MPC_CYCLE_PENALTY
         ): vol.Coerce(float),
+        vol.Optional(
+            CONF_MPC_ENERGY_WEIGHT, default=DEFAULT_MPC_ENERGY_WEIGHT
+        ): vol.Coerce(float),
     }
 )
 
@@ -488,6 +493,9 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
         )
         self._mpc_cycle_penalty: float = float(
             config.get(CONF_MPC_CYCLE_PENALTY, DEFAULT_MPC_CYCLE_PENALTY)
+        )
+        self._mpc_energy_weight: float = float(
+            config.get(CONF_MPC_ENERGY_WEIGHT, DEFAULT_MPC_ENERGY_WEIGHT)
         )
         self._shadow_strategy_decision: dict[str, Any] | None = None
         self._active_model_capacity_kwh_k: float | None = None
@@ -1854,6 +1862,7 @@ class PwmFloorHeatingThermostat(ClimateEntity, RestoreEntity):
             mpc_horizon_hours=self._mpc_horizon_hours,
             mpc_peak_tariff_ratio=self._mpc_peak_tariff_ratio,
             mpc_cycle_penalty=self._mpc_cycle_penalty,
+            mpc_energy_weight=self._mpc_energy_weight,
         )
         decision = evaluate_heating_strategy(strategy_ctx)
         if self._shadow_strategy_enabled:

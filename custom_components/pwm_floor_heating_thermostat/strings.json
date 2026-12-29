@@ -73,6 +73,16 @@
           "shadow_strategies": "Shadow Strategies (passive parallel evaluation)"
         }
       },
+      "strategy_action": {
+        "title": "Parameters or Auto-Tune (MPC)",
+        "description": "Choose to edit MPC weights manually or replay Home Assistant history to compare Comfort, Balanced, and Eco / Off-Peak profiles.",
+        "menu_options": {
+          "strategy_params": "Edit MPC parameters manually",
+          "auto_tune_mpc_comfort": "Auto-Tune MPC — Comfort profile (preview & compare)",
+          "auto_tune_mpc_balanced": "Auto-Tune MPC — Balanced profile (preview & compare)",
+          "auto_tune_mpc_eco": "Auto-Tune MPC — Eco / Off-Peak profile (preview & compare)"
+        }
+      },
       "strategy_params": {
         "title": "Control Strategy Parameters",
         "description": "Fine-tune the parameters of the selected control strategy.",
@@ -81,6 +91,22 @@
             "name": "Per-Zone Finite-Horizon MPC",
             "data": {
               "mpc_horizon_hours": "MPC Prediction Horizon (hours)",
+              "mpc_energy_weight": "MPC Energy vs Comfort Weight",
+              "mpc_peak_tariff_ratio": "MPC Peak / Off-Peak Tariff Ratio",
+              "mpc_cycle_penalty": "MPC Compressor Startup Penalty"
+            }
+          }
+        }
+      },
+      "strategy_params_tuned": {
+        "title": "Control Strategy Parameters",
+        "description": "**MPC Replay Auto-Tune ({profile})** — {days}d\n\n{summary_table}\n\n*Review and click Submit to apply, or close to cancel.*",
+        "sections": {
+          "mpc": {
+            "name": "Per-Zone Finite-Horizon MPC",
+            "data": {
+              "mpc_horizon_hours": "MPC Prediction Horizon (hours)",
+              "mpc_energy_weight": "MPC Energy vs Comfort Weight",
               "mpc_peak_tariff_ratio": "MPC Peak / Off-Peak Tariff Ratio",
               "mpc_cycle_penalty": "MPC Compressor Startup Penalty"
             }

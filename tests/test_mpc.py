@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from custom_components.pwm_floor_heating_thermostat import (
+    config_flow as config_flow_mod,
+)
 from custom_components.pwm_floor_heating_thermostat.config_flow import (
     PwmFloorHeatingOptionsFlowHandler,
 )
 from custom_components.pwm_floor_heating_thermostat.const import (
     CONF_CONTROL_STRATEGY,
     CONF_MPC_CYCLE_PENALTY,
+    CONF_MPC_ENERGY_WEIGHT,
     CONF_MPC_HORIZON_HOURS,
     CONF_MPC_PEAK_TARIFF_RATIO,
     CONF_SHADOW_STRATEGY_ENABLED,
@@ -32,6 +36,14 @@ from custom_components.pwm_floor_heating_thermostat.mpc import (
     _generate_candidate_profiles,
     build_off_peak_horizon_flags,
     evaluate_mpc_core,
+)
+from custom_components.pwm_floor_heating_thermostat.mpc_tuner import (
+    MPC_PROFILE_BALANCED,
+    MPC_PROFILE_COMFORT,
+    MPC_PROFILE_ECO,
+    MpcProfileMetrics,
+    MpcTuneResult,
+    tune_mpc_profiles,
 )
 from custom_components.pwm_floor_heating_thermostat.sensor import async_setup_entry
 from custom_components.pwm_floor_heating_thermostat.strategy import (
@@ -270,7 +282,7 @@ def test_shadow_strategy_sensor_registration_and_attributes() -> None:
 
 
 def test_options_flow_strategy_select_saves_mpc_and_shadow_settings() -> None:
-    """OptionsFlow strategy_select mirrors model_select and gates MPC parameters."""
+    """OptionsFlow strategy_select mirrors model_select and gates MPC actions/params."""
     import asyncio
 
     async def _run() -> None:
@@ -279,7 +291,7 @@ def test_options_flow_strategy_select_saves_mpc_and_shadow_settings() -> None:
         entry.options = {}
         flow = PwmFloorHeatingOptionsFlowHandler(entry)
 
-        # Heuristic without shadow saves immediately without showing MPC params
+        # Heuristic without shadow saves immediately without showing MPC menu/params
         form = await flow.async_step_strategy_select(None)
         assert form["type"] == "form"
         assert form["step_id"] == "strategy_select"
@@ -294,13 +306,23 @@ def test_options_flow_strategy_select_saves_mpc_and_shadow_settings() -> None:
         assert direct["data"][CONF_CONTROL_STRATEGY] == STRATEGY_HEURISTIC
         assert direct["data"][CONF_SHADOW_STRATEGY_ENABLED] is False
 
-        # Heuristic with MPC shadow opens strategy_params form
-        params_form = await flow.async_step_strategy_select(
+        # Heuristic with MPC shadow opens strategy_action menu
+        action_menu = await flow.async_step_strategy_select(
             {
                 CONF_CONTROL_STRATEGY: STRATEGY_HEURISTIC,
                 "shadow_strategies": [STRATEGY_MPC],
             }
         )
+        assert action_menu["type"] == "menu"
+        assert action_menu["step_id"] == "strategy_action"
+        assert action_menu["menu_options"] == [
+            "strategy_params",
+            "auto_tune_mpc_comfort",
+            "auto_tune_mpc_balanced",
+            "auto_tune_mpc_eco",
+        ]
+
+        params_form = await flow.async_step_strategy_params(None)
         assert params_form["type"] == "form"
         assert params_form["step_id"] == "strategy_params"
 
@@ -308,6 +330,7 @@ def test_options_flow_strategy_select_saves_mpc_and_shadow_settings() -> None:
             {
                 STRATEGY_MPC: {
                     CONF_MPC_HORIZON_HOURS: 14.0,
+                    CONF_MPC_ENERGY_WEIGHT: 4.5,
                     CONF_MPC_PEAK_TARIFF_RATIO: 1.8,
                     CONF_MPC_CYCLE_PENALTY: 0.3,
                 }
@@ -317,18 +340,140 @@ def test_options_flow_strategy_select_saves_mpc_and_shadow_settings() -> None:
         assert result_shadow["data"][CONF_CONTROL_STRATEGY] == STRATEGY_HEURISTIC
         assert result_shadow["data"][CONF_SHADOW_STRATEGY_ENABLED] is True
         assert result_shadow["data"][CONF_MPC_HORIZON_HOURS] == 14.0
+        assert result_shadow["data"][CONF_MPC_ENERGY_WEIGHT] == 4.5
         assert result_shadow["data"][CONF_MPC_PEAK_TARIFF_RATIO] == 1.8
         assert result_shadow["data"][CONF_MPC_CYCLE_PENALTY] == 0.3
 
-        # Active MPC opens strategy_params even without shadow selected
-        mpc_form = await flow.async_step_strategy_select(
+        # Active MPC opens strategy_action menu even without shadow selected
+        mpc_menu = await flow.async_step_strategy_select(
             {
                 CONF_CONTROL_STRATEGY: STRATEGY_MPC,
                 "shadow_strategies": [],
             }
         )
-        assert mpc_form["type"] == "form"
-        assert mpc_form["step_id"] == "strategy_params"
+        assert mpc_menu["type"] == "menu"
+        assert mpc_menu["step_id"] == "strategy_action"
+
+    asyncio.run(_run())
+
+
+def test_mpc_energy_weight_defers_peak_heating_when_raised() -> None:
+    """A high mpc_energy_weight encourages deferring a borderline peak top-up to HC."""
+    from dataclasses import replace
+
+    base_ctx = _make_rc2_context(
+        t_room=18.6,
+        target=19.0,
+        t_ext=2.0,
+        off_peak_active=False,
+        hours_until_next_hc=2.0,
+    )
+    low_energy_dec = evaluate_heating_strategy(
+        replace(base_ctx, mpc_energy_weight=0.5, mpc_peak_tariff_ratio=1.5)
+    )
+    high_energy_dec = evaluate_heating_strategy(
+        replace(base_ctx, mpc_energy_weight=15.0, mpc_peak_tariff_ratio=3.0)
+    )
+    assert low_energy_dec.should_heat is True
+    assert high_energy_dec.should_heat is False
+
+
+def test_mpc_tuner_returns_pareto_profiles_and_handles_short_history() -> None:
+    """Replay MPC tuner rejects short history and produces 3 Pareto profiles on 3-day data."""
+    t0 = datetime(2026, 12, 20, 0, 0, tzinfo=UTC)
+    short_obs = [
+        ModelObservation(now_utc=t0 + timedelta(minutes=30 * i), room_temp=19.0, outdoor_temp=5.0, heater_active=False)
+        for i in range(10)
+    ]
+    short_res = tune_mpc_profiles(Rc2NodeModel, {}, short_obs, min_days=3)
+    assert short_res.eligible is False
+    assert short_res.reason_key == "insufficient_days"
+
+    obs_3d = [
+        ModelObservation(
+            now_utc=t0 + timedelta(minutes=30 * i),
+            room_temp=19.0,
+            outdoor_temp=4.0 + (2.0 if 10 <= (i // 2) % 24 <= 16 else -1.0),
+            heater_active=False,
+        )
+        for i in range(3 * 48 + 1)
+    ]
+    res = tune_mpc_profiles(
+        Rc2NodeModel,
+        {"comfort_temp": 19.0, "off_peak_duration_hours": 8.0},
+        obs_3d,
+        min_days=3,
+        selected_profile=MPC_PROFILE_ECO,
+    )
+    assert res.eligible is True
+    assert set(res.profiles.keys()) == {
+        MPC_PROFILE_COMFORT,
+        MPC_PROFILE_BALANCED,
+        MPC_PROFILE_ECO,
+    }
+    assert res.selected_profile == MPC_PROFILE_ECO
+    assert res.current_metrics is not None
+    assert (
+        res.profiles[MPC_PROFILE_COMFORT].deficit_deg_hours
+        <= res.profiles[MPC_PROFILE_ECO].deficit_deg_hours
+    )
+
+
+def test_options_flow_mpc_auto_tune_preview_not_saved_until_submit() -> None:
+    """MPC Auto-Tune shows Pareto preview without mutating entry.options before submit."""
+    import asyncio
+
+    async def _run() -> None:
+        entry = MagicMock()
+        entry.data = {}
+        entry.options = {CONF_MPC_ENERGY_WEIGHT: 3.0}
+        flow = PwmFloorHeatingOptionsFlowHandler(entry)
+        flow.hass = MagicMock()
+
+        sample_pm = MpcProfileMetrics(
+            params={
+                CONF_MPC_HORIZON_HOURS: 12.0,
+                CONF_MPC_ENERGY_WEIGHT: 4.5,
+                CONF_MPC_PEAK_TARIFF_RATIO: 2.2,
+                CONF_MPC_CYCLE_PENALTY: 0.4,
+            },
+            deficit_deg_hours=1.2,
+            overshoot_deg_hours=0.5,
+            total_heating_hours=10.0,
+            off_peak_share_pct=78.5,
+            cycles_per_day=2.5,
+            rel_cost=11.1,
+        )
+        flow.hass.async_add_executor_job = AsyncMock(
+            return_value=MpcTuneResult(
+                eligible=True,
+                reason_key=None,
+                days_covered=7.0,
+                selected_profile=MPC_PROFILE_BALANCED,
+                before_params={CONF_MPC_ENERGY_WEIGHT: 3.0},
+                profiles={
+                    MPC_PROFILE_COMFORT: sample_pm,
+                    MPC_PROFILE_BALANCED: sample_pm,
+                    MPC_PROFILE_ECO: sample_pm,
+                },
+                current_metrics=sample_pm,
+            )
+        )
+
+        await flow.async_step_strategy_select(
+            {CONF_CONTROL_STRATEGY: STRATEGY_MPC, "shadow_strategies": []}
+        )
+        with patch.object(
+            config_flow_mod,
+            "async_load_history_observations",
+            new=AsyncMock(return_value=[]),
+        ):
+            preview = await flow.async_step_auto_tune_mpc_balanced()
+
+        assert preview["type"] == "form"
+        assert preview["step_id"] == "strategy_params_tuned"
+        assert "78.5%" in preview["description_placeholders"]["summary_table"]
+        assert entry.options[CONF_MPC_ENERGY_WEIGHT] == 3.0
 
     asyncio.run(_run())
 

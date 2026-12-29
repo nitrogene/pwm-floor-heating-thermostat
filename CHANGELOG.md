@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.15.0] - 2026-12-29
+
+### Added
+- **Configurable MPC Energy vs Comfort Weight (`const.py`, `mpc.py`, `strategy.py`, `climate.py`, `config_flow.py`, `translations/`)**:
+  - Exposed `mpc_energy_weight` in both `OptionsFlow` (*MPC parameters*) and YAML (`PLATFORM_SCHEMA`), and recalibrated its default from `0.75` to `3.0` (relative to `MPC_W_COLD = 18.0`) so `mpc_peak_tariff_ratio` meaningfully arbitrates peak top-ups vs deferring heating to off-peak slots.
+- **Replay-Based MPC Pareto Auto-Tuner (`mpc_tuner.py`, `config_flow.py`, `translations/`)**:
+  - Added pure-Python closed-loop replay optimizer (`tune_mpc_profiles`) evaluating candidate MPC weights on Home Assistant history with the active thermal model and Danfoss FSM locks to select **Comfort**, **Balanced**, and **Eco / Off-Peak** Pareto profiles (`off_peak_share_pct`, `deficit_deg_hours`, `cycles_per_day`, normalized `rel_cost`).
+  - Added `strategy_action` submenu in `OptionsFlow` (mirroring `model_action`) with `strategy_params_tuned` side-by-side preview requiring explicit submission before saving.
+- **Tests (`tests/test_mpc.py`)**:
+  - Added unit tests for `mpc_energy_weight` peak deferral leverage, `tune_mpc_profiles` Pareto selection and short-history guard, and `OptionsFlow` Auto-Tune preview without mutating options.
+
+---
+
 ## [0.14.2] - 2026-12-27
 
 ### Performance
